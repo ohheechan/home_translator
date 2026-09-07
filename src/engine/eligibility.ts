@@ -7,7 +7,7 @@ import type {
   MedianIncomeTable,
 } from "../types/program";
 import type { UserProfile } from "../types/profile";
-import { yearsBetween } from "./date";
+import { monthsBetween, yearsBetween } from "./date";
 
 /**
  * Step 4: 순위/자격 판정 엔진. HousingProgram과 UserProfile만 보고 동작하며
@@ -169,6 +169,13 @@ export function evaluateCondition(condition: RuleCondition, profile: UserProfile
       if (condition.value === "무주택세대구성원") {
         return { condition, status: base.housingOwnership === "무주택세대구성원" ? "pass" : "fail" };
       }
+      if (condition.value === "무주택세대주") {
+        // mod02(청약홈 APT 파서)에서 추가된 값. "세대주"인지 여부를 판정할 프로필
+        // 필드가 아직 없어(UserProfile에 세대주 여부 항목 없음), 기존 "주거약자형대상"
+        // 판정(accessibleHousingTarget)과 뒤섞어 잘못 pass/fail을 내리지 않도록
+        // unknown으로 명시한다 — 확실하지 않으면 조용히 틀리지 않는다는 원칙.
+        return { condition, status: "unknown", note: "무주택세대주 여부 판정 로직이 아직 구현되지 않았습니다(mod02 알려진 갭)." };
+      }
       return { condition, status: base.accessibleHousingTarget ? "pass" : "fail" };
     case "newborn-children-count": {
       const n = detail?.newbornChildAdjustment?.childrenBornAfter20230328;
@@ -250,6 +257,11 @@ function evaluateSavingsAccount(
     if (!base.joinedOn) return { condition, status: "unknown", note: "가입일 미입력" };
     const years = yearsBetween(base.joinedOn, asOfDate);
     if (years < condition.minMembershipYears) return { condition, status: "fail" };
+  }
+  if (condition.minMembershipMonths != null) {
+    if (!base.joinedOn) return { condition, status: "unknown", note: "가입일 미입력" };
+    const months = monthsBetween(base.joinedOn, asOfDate);
+    if (months < condition.minMembershipMonths) return { condition, status: "fail" };
   }
   return { condition, status: "pass" };
 }

@@ -48,9 +48,26 @@ export type RuleCondition =
        */
       maxInstallments?: number;
       minMembershipYears?: number;
+      /**
+       * 실측 추가(mod02, 청약홈 APT 파서): SH는 통장 가입기간을 항상 "년" 단위로
+       * 표기했지만(예치기간 24개월 경과 등은 없었음), 청약홈 APT 공고문(브라운스톤
+       * 월곡 센트럴 11쪽)은 특별공급별로 "6개월 경과"/"24개월 경과"처럼 개월 단위로
+       * 표기한다. minMembershipYears로 반올림/절사해 억지로 맞추면 6개월↔0년,
+       * 24개월↔2년처럼 정밀도 손실이 생기므로 별도 필드로 분리했다.
+       */
+      minMembershipMonths?: number;
       accountType?: string; // "청약저축" | "청약예금" | "청약종합저축"
     }
-  | { type: "household-status"; value: "무주택세대구성원" | "주거약자형대상" }
+  | {
+      type: "household-status";
+      /**
+       * 실측 추가(mod02): 청약홈 APT 공고문(브라운스톤 월곡 센트럴 10~11쪽)은
+       * 특별공급 유형별로 "무주택세대구성원"과 "무주택세대주" 요건을 명확히
+       * 구분한다(기관추천/다자녀가구/신혼부부=세대구성원, 노부모부양/생애최초/
+       * 신생아=세대주). SH는 "무주택세대구성원"만 썼어서 "무주택세대주"가 없었다.
+       */
+      value: "무주택세대구성원" | "주거약자형대상" | "무주택세대주";
+    }
   /**
    * 출생자녀 가산 판정용(실측: SH 8쪽). 2023.3.28. 이후 출생(태아 포함)한
    * 자녀 수를 min/max 범위로 표현한다 — "1명만"은 {min:1,max:1}, "2명 이상"은
@@ -142,7 +159,14 @@ export interface AssetThreshold {
 export type RankingModel =
   | { kind: "priority-tier" } // 순위(1~4순위)로만 결정, 동순위는 tieBreakers로
   | { kind: "point-based"; maxScore: number } // 누적 점수제 (예: 민간분양 청약가점제, maxScore는 공고문마다 다를 수 있음)
-  | { kind: "priority-tier+score" }; // 순위 먼저 결정 후 동순위 내 배점합산 (SH 장기전세 방식)
+  | { kind: "priority-tier+score" } // 순위 먼저 결정 후 동순위 내 배점합산 (SH 장기전세 방식)
+  /**
+   * 실측 추가(mod02): 청약홈 APT "무순위(사후)" 공고(대방역 여의도 더로드캐슬)는
+   * 순위·배점 없이 자격 충족자 전원을 대상으로 무작위 추첨만 한다(3쪽 "무작위
+   * 추첨으로 무순위(사후) 당첨자 선정"). 기존 세 종류 중 어디에도 억지로 끼워
+   * 맞추면 "순위가 있다"는 잘못된 인상을 주므로 별도 kind를 추가했다.
+   */
+  | { kind: "lottery" };
 
 /**
  * 알게 된 것(Step 1에서 발견, Step 5에서 부분 해결):
@@ -207,6 +231,19 @@ export type ScoreMetric =
   | { type: "minor-children-count" }
   | { type: "savings-installments" }
   | { type: "savings-membership-years" }
+  /**
+   * 실측 추가(mod02, 브라운스톤 월곡 센트럴 12쪽 다자녀가구 배점표 "영유아 자녀수
+   * (만6세 미만)"). minor-children-count(만19세 미만)와 나이 기준이 달라 같은
+   * 필드로 겹쳐 쓸 수 없어 분리했다.
+   */
+  | { type: "infant-children-count" }
+  /**
+   * 실측 추가(mod02, 같은 표 "해당 시·도 거주기간"). SH의 seoul-residency-years는
+   * 이름 그대로 서울시 거주기간 전용이라 재사용하면 오해의 소지가 있다(청약홈 APT는
+   * 공고문마다 "해당 시·도"가 서울이 아닐 수도 있음 — 이번 샘플은 서울이지만
+   * 일반화된 이름으로 별도 추가). appliesWhen 등에서 지역명을 명시해 구분한다.
+   */
+  | { type: "regional-residency-years" }
   /** unit "custom" 항목 전용 — ScoreTier.matchesAnyOf와 짝을 이룬다. */
   | { type: "special-category-match" }
   /** 감점 항목(재계약 이력 등) 전용: 해당 이력 자체가 없으면 "not-applicable"(무감점)로

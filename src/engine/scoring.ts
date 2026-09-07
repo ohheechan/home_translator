@@ -159,6 +159,16 @@ function computeMetricValue(metric: ScoreMetric, profile: UserProfile, asOfDate:
       if (detail?.minorChildrenCount == null) return { kind: "unknown", note: "미성년자녀수 미입력" };
       return { kind: "numeric", value: detail.minorChildrenCount };
 
+    // mod02(청약홈 APT 파서)에서 추가된 메트릭. 다자녀가구 특별공급 자체 배점표는
+    // 아직 파서가 구조화하지 않고(applyhome-apt.ts 경고 참고), 이 두 메트릭도 프로필
+    // 스키마(UserProfile)에 대응 필드가 없어 계산할 수 없다 — "0점"으로 조용히
+    // 뭉개지 않고 unknown으로 명시한다.
+    case "infant-children-count":
+      return { kind: "unknown", note: "영유아 자녀수 계산 로직이 아직 구현되지 않았습니다(mod02 알려진 갭)." };
+
+    case "regional-residency-years":
+      return { kind: "unknown", note: "해당 시·도 거주기간 계산 로직이 아직 구현되지 않았습니다(mod02 알려진 갭)." };
+
     case "savings-installments":
       if (base.installments == null) return { kind: "unknown", note: "청약통장 납입횟수 미입력" };
       return { kind: "numeric", value: base.installments };
