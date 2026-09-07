@@ -22,3 +22,6 @@ __pycache__/
 # misc
 .DS_Store
 *.log
+
+# scratch files used to build artifacts/docs — not application source
+scratch/
