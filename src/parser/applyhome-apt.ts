@@ -118,15 +118,20 @@ export function parseSupplyUnits(pdf: PdfExtraction, warnings: ParseWarnings): A
 
   for (const page of pdf.pages) {
     for (const table of page.tables) {
+      // 실측 정정(yeoju-thesharp, 2026-09-07): 브라운스톤·천안은 이 헤더 셀이 정확히
+      // "약식표기"인데, 더샵 여주역더퍼스트는 같은 셀 안에 "약식표기\n(타입)"처럼 부가
+      // 설명이 줄바꿈으로 붙어 있다. 원래 정확일치(^약식표기$) 정규식은 이 변형을 못
+      // 잡아서 표 자체를 못 찾고(헤더 탐지 조건에도 쓰였음) supplyUnits가 통째로
+      // 0개로 나오는 조용한 실패가 있었다 — prefix 매칭으로 완화했다.
       const headerRowIdx = table.findIndex(
-        (row) => findColIdx(row, /^주택관리번호$/) >= 0 && findColIdx(row, /^약식표기$/) >= 0,
+        (row) => findColIdx(row, /^주택관리번호$/) >= 0 && findColIdx(row, /^약식표기/) >= 0,
       );
       if (headerRowIdx < 0) continue;
       const row0 = table[headerRowIdx];
       const row1 = table[headerRowIdx + 1] ?? [];
       const modelNoIdx = findColIdx(row0, /^모델$/);
       const modelCodeIdx = findColIdx(row0, /주택형/);
-      const compactIdx = findColIdx(row0, /^약식표기$/);
+      const compactIdx = findColIdx(row0, /^약식표기/);
       const totalIdx = findColIdx(row0, /^총공급세대수$/);
       const specialStartIdx = findColIdx(row0, /^특별공급세대수$/);
       const generalIdx = findColIdx(row0, /^일반공급세대수$/);
@@ -252,16 +257,18 @@ export function parseMusuniNotice(pdf: PdfExtraction): { program: HousingProgram
   const supplyLocation = locationMatch?.[1]?.trim();
   if (!supplyLocation) warnings.push("공급위치를 찾지 못함");
 
-  // 대상자 조건 문장을 그대로 앵커로 확인한다 — "수도권" 지역명과 "무주택세대구성원",
-  // "성년자", "청약통장 가입 여부와 무관" 문구가 모두 있는지 확인해야 이 서브타입 특유의
-  // 단순 자격요건이라고 확신할 수 있다(다른 무순위 공고가 실제로 항상 이렇다는 보장은
-  // 없음 — 샘플 1건 한계).
-  const hasResidencyAndHousehold = /수도권\(경기도[,、]?\s*서울특별시[,、]?\s*인천광역시\)에\s*거주하는\s*무주택세대구성원/.test(
-    text.replace(/\s+/g, ""),
-  ) || /수도권\(서울특별시[,、]?\s*경기도[,、]?\s*인천광역시\)에\s*거주하는\s*무주택세대구성원인\s*성년자/.test(text.replace(/\s+/g, ""));
-  if (!hasResidencyAndHousehold) {
+  // 실측 정정(uiwang-skview-musuni, 2026-09-07): mod02 최초 버전은 "수도권(서울특별시,
+  // 경기도, 인천광역시)"처럼 3개 지역명이 괄호 안에 나열된 형태 + "인 성년자" 문구가
+  // 항상 있다고 가정하고 정확히 그 문구만 매칭했다. 의왕역 SK VIEW 무순위는 지역명을
+  // 나열하지 않고 그냥 "수도권에 거주하는 무주택세대구성원"이라고만 쓰고 "성년자" 언급도
+  // 없다 — 그대로였다면 실제로 자격요건이 같은데도 매번 경고를 냈을 것이다. 지역명을
+  // 하드코딩하지 않고 실제 문구에서 캡처하도록 일반화했다("성년자" 유무는 그대로 열어둠).
+  const anchorRe = /무순위\(사후\)\s*입주자모집공고일\s*현재\s*([^\n]+?)\s*에\s*거주하는\s*무주택세대구성원(인\s*성년자)?/;
+  const anchorMatch = text.match(anchorRe);
+  const residencyRegionText = anchorMatch?.[1]?.trim();
+  if (!anchorMatch) {
     warnings.push(
-      "'수도권 거주 무주택세대구성원(성년자)' 자격요건 문장을 정확히 찾지 못함 — 이 공고문이 실제로 같은 자격요건인지 사람이 원문을 확인해야 함",
+      "'무순위(사후) 입주자모집공고일 현재 (지역)에 거주하는 무주택세대구성원' 자격요건 문장을 찾지 못함 — 이 공고문이 실제로 같은 자격요건인지 사람이 원문을 확인해야 함",
     );
   }
   const savingsAccountFree = /청약통장\s*가입\s*여부와\s*무관하게\s*신청가능/.test(text);
@@ -270,16 +277,17 @@ export function parseMusuniNotice(pdf: PdfExtraction): { program: HousingProgram
   }
 
   const conditions: RuleCondition[] = [
-    { type: "residency", region: "수도권(서울특별시, 경기도, 인천광역시)" },
+    { type: "residency", region: residencyRegionText ?? "공고문에서 거주지역 요건을 자동으로 확인하지 못함(원문 확인 필요)" },
     { type: "household-status", value: "무주택세대구성원" },
     { type: "custom", description: "성년자(만19세 이상)일 것 — 스키마에 나이 하한 조건 타입이 없어 custom으로 표현" },
   ];
 
   const supplyUnits = parseMusuniSupplyUnits(pdf, warnings);
+  const agency = parseAgency(pdf, warnings);
 
   const program: HousingProgram = {
     id: "applyhome-apt-musuni-unknown",
-    agency: "미확인(사업주체는 12쪽 부근 '사업주체 현황' 표 참고 필요 — 이 파서는 아직 자동 추출 안 함)",
+    agency: agency ?? "미확인 — 이 문서의 사업주체 표 구조를 자동으로 인식하지 못함(원문 확인 필요)",
     title: titleLine ?? "무순위(사후) 입주자모집공고(제목 미확인)",
     noticeDate: noticeDate ?? "unknown",
     supplyType: "민영주택 무순위(사후)",
@@ -360,13 +368,75 @@ interface SavingsSpec {
   requiresRank1?: boolean;
 }
 
+type SpecialSupplyKey = "기관추천" | "다자녀가구" | "신혼부부" | "노부모부양" | "생애최초" | "신생아";
+const ALL_SPECIAL_KEYS: SpecialSupplyKey[] = ["기관추천", "다자녀가구", "신혼부부", "노부모부양", "생애최초", "신생아"];
+
 /**
- * 특별공급 6종은 청약통장·세대주 요건이 "기관추천/다자녀가구/신혼부부"(그룹A, 완화된
- * 요건)와 "노부모부양/생애최초/신생아"(그룹B, 1순위 수준 요건) 두 묶음으로 정확히
- * 나뉜다 — 브라운스톤 월곡 센트럴 10~11쪽에서 완전한 문장으로 확인됨(표 형태가 아니라
- * 산문이라 1쪽 상단 요약표보다 훨씬 안전한 앵커). 페이지1의 병합 셀 요약표는 만약
- * 이 산문 문장과 다르면 못 미더우므로(실제로 이번 문서에서도 마지막 열이 표 추출 시
- * 통째로 빠지는 현상 확인) 굳이 사용하지 않는다.
+ * 실측 정정(cheonan-ipark-city3·yeoju-thesharp 2건 추가 검증, 2026-09-07): mod02
+ * 최초 버전은 브라운스톤 월곡 센트럴 1건만 보고 "무주택 요건이 기관추천/다자녀가구/
+ * 신혼부부(그룹A) vs 노부모부양/생애최초/신생아(그룹B) 3+3으로 고정 분리된다"고
+ * 적었는데, 이번에 확보한 2건 모두 "기관추천/다자녀가구/신혼부부/생애최초/신생아 =
+ * 무주택세대구성원, 노부모부양만 = 무주택세대주"(5+1)로 나와 그 가정이 깨졌다.
+ * 즉 무주택 요건 구분은 공고문마다 달라지는 값이라 절대 고정 매핑으로 하드코딩하면
+ * 안 되고, 매 문서에서 아래처럼 실제 문장을 파싱해 타입별로 동적으로 결정해야 한다.
+ *
+ * 반면 청약통장 요건 그룹(아래 parseSpecialSupplyGroups)은 3건 모두 "기관추천/
+ * 다자녀가구/신혼부부" vs "노부모부양/생애최초/신생아"로 동일해서, 무주택 요건과
+ * 청약통장 요건은 서로 독립적인 축이라는 뜻이다 — 하나의 그룹 분류로 묶어 쓰면 안 된다.
+ *
+ * 앵커 문장 "■ 최초 입주자모집공고일 현재 특별공급 유형별로 무주택세대구성원 또는
+ * 무주택세대주 요건을 갖추어야 합니다."는 3건 모두 글자 그대로 동일하게 존재해
+ * 신뢰할 수 있는 공통 앵커로 확인됨. 그 직후 "- A/B/C : 무주택세대구성원 요건" /
+ * "- D : 무주택세대주 요건" 두 목록 중 어느 쪽이 먼저 나오든, 각 특별공급 유형
+ * 이름이 등장하는 위치가 두 "요건" 라벨 중 어느 것보다 앞에 있는지로 소속을 판정한다
+ * (라벨 순서에 의존하지 않음 — 향후 순서가 바뀐 문서가 나와도 견딤).
+ */
+function parseHouseholdStatusByType(
+  text: string,
+  warnings: ParseWarnings,
+): Partial<Record<SpecialSupplyKey, "무주택세대구성원" | "무주택세대주">> {
+  const flat = text.replace(/\s+/g, " ");
+  const anchorRe =
+    /최초\s*입주자모집공고일\s*현재\s*특별공급\s*유형별로\s*무주택세대구성원\s*또는\s*무주택세대주\s*요건을\s*갖추어야\s*합니다/;
+  const anchorMatch = flat.match(anchorRe);
+  if (!anchorMatch || anchorMatch.index == null) {
+    warnings.push(
+      "'특별공급 유형별로 무주택세대구성원 또는 무주택세대주 요건을 갖추어야 합니다' 문장을 찾지 못해 무주택 요건 구분을 확인하지 못함 — 전체 특별공급 트랙에 household-status 조건을 반영하지 못함",
+    );
+    return {};
+  }
+  const windowStart = anchorMatch.index + anchorMatch[0].length;
+  const window = flat.slice(windowStart, windowStart + 500);
+  const idxComp = window.indexOf("무주택세대구성원 요건");
+  const idxHouse = window.indexOf("무주택세대주 요건");
+  const anchors: { idx: number; label: "무주택세대구성원" | "무주택세대주" }[] = [];
+  if (idxComp >= 0) anchors.push({ idx: idxComp, label: "무주택세대구성원" });
+  if (idxHouse >= 0) anchors.push({ idx: idxHouse, label: "무주택세대주" });
+  anchors.sort((a, b) => a.idx - b.idx);
+  if (anchors.length === 0) {
+    warnings.push("무주택세대구성원 요건/무주택세대주 요건 목록 문장을 찾지 못함 — 무주택 요건 구분을 확인하지 못함");
+    return {};
+  }
+
+  const result: Partial<Record<SpecialSupplyKey, "무주택세대구성원" | "무주택세대주">> = {};
+  for (const key of ALL_SPECIAL_KEYS) {
+    const idx = window.indexOf(key);
+    const matched = idx >= 0 ? anchors.find((a) => idx < a.idx) : undefined;
+    if (!matched) {
+      warnings.push(`${key} 특별공급의 무주택 요건(세대구성원/세대주 구분)을 문서에서 확인하지 못함 — 사람 확인 필요`);
+      continue;
+    }
+    result[key] = matched.label;
+  }
+  return result;
+}
+
+/**
+ * 청약통장 요건은 "기관추천/다자녀가구/신혼부부"(그룹A, 6개월대)와 "노부모부양/
+ * 생애최초/신생아"(그룹B, 1순위 수준 요건) 두 묶음으로 나뉜다 — 브라운스톤 월곡
+ * 센트럴(11쪽)·천안 아이파크 시티 3단지·더샵 여주역더퍼스트 3건 모두에서 이 묶음
+ * 자체는 동일하게 확인됨(달라지는 건 요건 안의 개월수뿐 — 6/12/24개월로 문서마다
+ * 다름, 위 household 요건과 달리 이 A/B 묶음 자체는 지금까지 3건 전부 일치).
  */
 function parseSpecialSupplyGroups(
   text: string,
@@ -374,27 +444,19 @@ function parseSpecialSupplyGroups(
 ): { groupA?: SavingsSpec; groupB?: SavingsSpec } {
   const flat = text.replace(/\s+/g, " ");
 
-  const groupAHouseholdRe = /기관추천\s*\/\s*다자녀가구\s*\/\s*신혼부부\s*:\s*무주택세대구성원\s*요건/;
-  const groupBHouseholdRe = /노부모부양\s*\/\s*생애최초\s*\/\s*신생아\s*특별공급\s*:\s*무주택세대주\s*요건/;
-  if (!groupAHouseholdRe.test(flat)) {
-    warnings.push("'기관추천/다자녀가구/신혼부부 : 무주택세대구성원 요건' 문장을 찾지 못함 — 무주택 요건 구분을 확인하지 못함");
-  }
-  if (!groupBHouseholdRe.test(flat)) {
-    warnings.push("'노부모부양/생애최초/신생아 특별공급: 무주택세대주 요건' 문장을 찾지 못함 — 무주택 요건 구분을 확인하지 못함");
-  }
-
   // 실측: "기관추천(장애인, 국가유공자 및 철거주택 소유자(도시재생 부지제공자)는
   // 청약통장 불필요)"처럼 괄호 안에 괄호가 중첩되어 있어 `\([^)]*\)`(괄호 안에 괄호
   // 없다고 가정)로는 첫 번째 닫는 괄호에서 잘못 끊긴다 — 비탐욕 `[\s\S]*?`로 다음
   // 앵커("/ 다자녀가구")까지 건너뛰게 한다.
   const groupAMarker = /기관추천\([\s\S]*?\)\s*\/\s*다자녀가구\s*\/\s*신혼부부\s*특별공급/;
-  // 실측: "노부모부양 / 생애최초 / 신생아 특별공급"이라는 같은 문구가 문서에 두 번
-  // 나온다 — 앞쪽은 "...특별공급: 무주택세대주 요건"(콜론 바로 이어짐), 뒤쪽은
-  // "...특별공급\n① 청약예금 : ..."(청약통장 요건 문단 시작). 콜론 없이 이어지는
-  // (즉 "①"로 시작하는) 두 번째 등장만 청약통장 요건 문단이므로, 뒤에 콜론이 오지
-  // 않는 occurrence로 앵커링해야 한다 — 그렇지 않으면 검색창이 앞쪽 문장에서
-  // 시작해 그 사이에 낀 그룹A(6개월)의 문단을 잘못 주워온다(실측 버그로 발견).
-  const groupBMarker = /노부모부양\s*\/\s*생애최초\s*\/\s*신생아\s*특별공급(?!\s*[:：])/;
+  // 실측 정정(cheonan-ipark-city3, 2026-09-07): 브라운스톤·여주더샵은 "노부모부양 /
+  // 생애최초 / 신생아 특별공급"(특별공급이 마지막에 한 번만 붙음)인데, 천안
+  // 아이파크시티3은 "노부모부양 / 생애최초 특별공급 / 신생아 특별공급"(생애최초 뒤에도
+  // 붙음)이라 항목별로 "특별공급" 접미사가 있어도/없어도 매칭되게 각 항목 뒤에
+  // (?:\s*특별공급)?를 추가했다 — 원래 정규식은 이 변형을 못 잡아 "청약통장 자격요건
+  // 문단을 찾지 못함"으로 조용히 빠지는 버그가 있었다.
+  const groupBMarker =
+    /노부모부양(?:\s*특별공급)?\s*\/\s*생애최초(?:\s*특별공급)?\s*\/\s*신생아\s*특별공급(?!\s*[:：])/;
 
   const extract = (marker: RegExp, label: string): SavingsSpec | undefined => {
     const idx = flat.search(marker);
@@ -474,7 +536,12 @@ interface TierToken {
 const YEAR_LIKE_RE =
   /(\d+개월\s*이상\s*~\s*\d+년\s*미만|\d+개월\s*미만|\d+년\s*이상\s*~\s*\d+년\s*미만|\d+년\s*미만|\d+년\s*이상)\s+(\d+)\b/g;
 const COUNT_LIKE_RE = /(\d+명(?:\s*이상)?)\s+(\d+)\b/g;
-const SPECIAL_ZERO_RE = /(만\d+세\s*미만\s*미혼자)\s+(\d+)\b/;
+// 실측 정정(cheonan-ipark-city3·yeoju-thesharp, 2026-09-07): 같은 문서 안에서도
+// 재인용 위치에 따라 "만30세 미만 미혼자"와 "만30세 미만 미혼자 또는 유주택자"(뒤에
+// 조건이 하나 더 붙음) 두 가지 라벨이 섞여 나온다 — 원래 정규식은 뒤 형태를 못 잡아서
+// "가점표가 2회 인용되는데 값이 다르게 파싱됨" 오탐 경고를 냈다(실제 점수는 둘 다
+// 0점으로 동일, 라벨만 다름). "또는 유주택자" 같은 부가조건을 옵션으로 허용한다.
+const SPECIAL_ZERO_RE = /(만\d+세\s*미만\s*미혼자(?:\s*또는\s*유주택자)?)\s+(\d+)\b/;
 
 function collectTierTokens(block: string): TierToken[] {
   const tokens: TierToken[] = [];
@@ -584,22 +651,29 @@ function parseNationalGajeomRubric(pdf: PdfExtraction, warnings: ParseWarnings):
   }
 
   // 문서 안에 이 표가 두 번 이상 인용되면(노부모부양/일반공급) 값이 서로 같은지 교차검증.
+  // 실측 정정(cheonan-ipark-city3·yeoju-thesharp): 재인용마다 "만30세 미만 미혼자" 라벨에
+  // "또는 유주택자" 같은 부가설명이 붙거나 안 붙거나 하는 등 label 문구 자체는 인용마다
+  // 미세하게 달라질 수 있다(3건 모두에서 확인). 그건 점수 값의 불일치가 아니므로
+  // label을 빼고 minValue/points만 비교한다 — 그래야 진짜 값 불일치만 잡아낸다.
   if (anchors.length > 1) {
     const secondItems = parseBlockAt(anchors[1].index ?? 0);
+    const stripLabel = (items: ScoreItem[]) => items.map((i) => i.tiers.map((t) => ({ minValue: t.minValue, points: t.points })));
     const same =
       secondItems &&
       secondItems.length === firstItems.length &&
-      JSON.stringify(secondItems.map((i) => i.tiers)) === JSON.stringify(firstItems.map((i) => i.tiers));
+      JSON.stringify(stripLabel(secondItems)) === JSON.stringify(stripLabel(firstItems));
     if (!same) {
-      warnings.push("가점제 배점표가 문서 내에서 2회 이상 인용되는데 값이 서로 다르게 파싱됨 — 원문 재확인 필요");
+      warnings.push("가점제 배점표가 문서 내에서 2회 이상 인용되는데 값(구간 하한/점수)이 서로 다르게 파싱됨 — 원문 재확인 필요");
     }
   }
 
   warnings.push(
-    "청약가점제(무주택기간32/부양가족수35/입주자저축가입기간17=84점) 배점표는 「주택공급에 관한 규칙」 별표1의2를 인용한 전국 공통 법정 표로 보이나, " +
-      "이번 구현은 이 문서 1건(내부 재인용 " +
+    "청약가점제(무주택기간32/부양가족수35/입주자저축가입기간17=84점) 배점표는 「주택공급에 관한 규칙」 별표1의2를 인용한 전국 공통 법정 표다. " +
+      "브라운스톤 월곡 센트럴·천안 아이파크 시티 3단지·더샵 여주역더퍼스트 서로 다른 시행사 3건에서 84점 만점·17개 구간 값이 전부 일치하는 것을 " +
+      "실측 교차검증했다(각 문서 내부 재인용 " +
       anchors.length +
-      "회 상호 대조)만으로 검증된 것이라 상수로 고정하지 않고 매 문서에서 재추출한다. 다른 시행사 공고문으로 추가 검증 필요.",
+      "회 상호 대조 포함) — 전국 공통 법정 표라는 확신도가 크게 높아졌지만, 그래도 이 값을 상수로 하드코딩하지 않고 매 문서에서 " +
+      "재추출한다(법 개정 시 문서가 먼저 반영되므로).",
   );
   warnings.push(
     "무주택기간 배점표의 '만30세 미만 미혼자'(0점) 구간은 나이·혼인여부를 먼저 판별해야 하는 특례라 단순 minValue 비교로는 다른 '1년 미만' 구간과 구분되지 않음 — 평가 엔진 구현 시 별도 처리 필요.",
@@ -617,13 +691,13 @@ function parseNationalGajeomRubric(pdf: PdfExtraction, warnings: ParseWarnings):
 
 // ── 정식 공고 오케스트레이션 ─────────────────────────────────────
 
-const SPECIAL_SUPPLY_TYPES: { key: string; label: string; household: "무주택세대구성원" | "무주택세대주"; group: "A" | "B" }[] = [
-  { key: "기관추천", label: "기관추천 특별공급", household: "무주택세대구성원", group: "A" },
-  { key: "다자녀가구", label: "다자녀가구 특별공급", household: "무주택세대구성원", group: "A" },
-  { key: "신혼부부", label: "신혼부부 특별공급", household: "무주택세대구성원", group: "A" },
-  { key: "노부모부양", label: "노부모부양 특별공급", household: "무주택세대주", group: "B" },
-  { key: "생애최초", label: "생애최초 특별공급", household: "무주택세대주", group: "B" },
-  { key: "신생아", label: "신생아 특별공급", household: "무주택세대주", group: "B" },
+const SPECIAL_SUPPLY_TYPES: { key: SpecialSupplyKey; label: string; group: "A" | "B" }[] = [
+  { key: "기관추천", label: "기관추천 특별공급", group: "A" },
+  { key: "다자녀가구", label: "다자녀가구 특별공급", group: "A" },
+  { key: "신혼부부", label: "신혼부부 특별공급", group: "A" },
+  { key: "노부모부양", label: "노부모부양 특별공급", group: "B" },
+  { key: "생애최초", label: "생애최초 특별공급", group: "B" },
+  { key: "신생아", label: "신생아 특별공급", group: "B" },
 ];
 
 const INCOME_OR_ASSET_TYPES: Record<string, { startRe: RegExp; nextRe?: RegExp }> = {
@@ -632,20 +706,124 @@ const INCOME_OR_ASSET_TYPES: Record<string, { startRe: RegExp; nextRe?: RegExp }
   신생아: { startRe: /4-6\s*신생아\s*특별공급/, nextRe: /5\s*일반공급\s*\(/ },
 };
 
-const COMMON_RESIDENCY_RE = /서울특별시에\s*거주하거나\s*수도권\(인천광역시\s*및?\s*경기도\)에\s*거주하는/;
+/**
+ * 실측 정정(cheonan-ipark-city3·yeoju-thesharp, 2026-09-07): mod02 최초 버전은
+ * 브라운스톤(서울) 1건만 보고 residency 조건을 "서울특별시 또는 수도권(인천광역시,
+ * 경기도)"로 하드코딩했다. 천안·여주 문서는 당연히 해당 지역명이 다르고(충청남도
+ * 천안시, 경기도 여주시 등), 이 하드코딩을 그대로 뒀다면 서울 밖 공고문마다 완전히
+ * 틀린 거주지 조건을 조용히 만들어냈을 것이다 — 실측으로 잡은 심각한 버그.
+ *
+ * 대신 표지(1쪽)의 "주택유형/해당지역/기타지역/규제지역여부" 표(3건 모두 동일한
+ * 구조로 존재, 헤더 텍스트로 앵커링)에서 실제 지역명을 읽어온다. "해당지역"은 우선
+ * 자격이 있는 지역, "기타지역"은 그 다음 우선순위 지역이며, 이 표에 나열된 지역
+ * 출신만 신청할 수 있는 것으로 보인다(신청 자체가 이 두 지역 중 하나로 제한됨).
+ */
+interface RegionInfo {
+  eligibleRegion: string;
+  otherRegion?: string;
+}
+
+function parseRegionInfo(pdf: PdfExtraction, warnings: ParseWarnings): RegionInfo | undefined {
+  for (const page of pdf.pages.slice(0, 3)) {
+    for (const table of page.tables) {
+      const headerRowIdx = table.findIndex(
+        (row) =>
+          findColIdx(row, /^해당지역$/) >= 0 &&
+          findColIdx(row, /^기타지역$/) >= 0 &&
+          row.some((c) => c && /규제지역여부/.test(normCell(c))),
+      );
+      if (headerRowIdx < 0) continue;
+      const headerRow = table[headerRowIdx];
+      const dataRow = table[headerRowIdx + 1];
+      if (!dataRow) continue;
+      const eligibleIdx = findColIdx(headerRow, /^해당지역$/);
+      const otherIdx = findColIdx(headerRow, /^기타지역$/);
+      const eligibleRegion = dataRow[eligibleIdx]?.replace(/\s+/g, " ").trim();
+      if (!eligibleRegion) continue;
+      const otherRegion = otherIdx >= 0 ? dataRow[otherIdx]?.replace(/\s+/g, " ").trim() : undefined;
+      return { eligibleRegion, otherRegion: otherRegion || undefined };
+    }
+  }
+  warnings.push(
+    "표지의 '해당지역/기타지역/규제지역여부' 거주지 요건 표를 찾지 못함 — 모든 트랙의 residency 조건에 실제 지역명을 반영하지 못하고 일반 문구로 대체함(사람 확인 필요)",
+  );
+  return undefined;
+}
+
+function regionConditionText(info: RegionInfo | undefined): string {
+  if (!info) return "공고문에서 거주지역 요건을 자동으로 확인하지 못함(원문의 해당지역/기타지역 참고 필요)";
+  return info.otherRegion ? `${info.eligibleRegion} 또는 ${info.otherRegion}` : info.eligibleRegion;
+}
+
+/**
+ * 실측 정정(cheonan-ipark-city3·yeoju-thesharp, 2026-09-07): mod02 최초 버전은
+ * "사업주체 현황"이라는 고정 섹션 제목으로 페이지를 찾았는데, 이번 2건은 섹션
+ * 제목이 각각 "사업주체 및 사업관계자"(천안), "15 사업주체 및 사업관계자"(여주,
+ * 신탁방식이라 "시행수탁자"/"시행위탁자"/"시공사" 3열)로 달라 페이지를 못 찾고
+ * agency가 통째로 "unknown"이 되는 버그가 있었다. 섹션 제목 문구에 의존하지 않고
+ * 표 구조 자체("구분" 헤더 행에 "사업주체"를 포함하는 열이 있고, 그 아래 "상호"
+ * 행이 있는 표)로 직접 찾도록 일반화했다 — 3건 모두 이 구조(구분/상호/법인등록번호/
+ * 주소 행, 사업주체 계열 열) 자체는 동일했다.
+ */
+function parseAgency(pdf: PdfExtraction, warnings: ParseWarnings): string | undefined {
+  for (const page of pdf.pages) {
+    for (const table of page.tables) {
+      // 실측 정정(yeoju-thesharp, 2026-09-07): 이 문서는 신탁방식이라 표 첫 열이
+      // "구분"이 아니라 곧바로 "사업주체(시행수탁자)"로 시작한다("구분/시행위탁자/
+      // 시공사" 열 구성 없이 "사업주체(시행수탁자)/시행위탁자/시공사" 3열). "구분"
+      // 열이 있다고 가정하면 이 표를 놓친다 — 대신 "사업주체로 시작하는 셀"과
+      // "시공사인 셀"이 같은 행에 있는지로 헤더 행을 찾는다(4건 모두 이 두 열은
+      // 항상 같은 행에 존재).
+      const headerRowIdx = table.findIndex(
+        (row) => row.some((c) => c && /^사업주체/.test(normCell(c))) && row.some((c) => c && normCell(c) === "시공사"),
+      );
+      if (headerRowIdx < 0) continue;
+      const headerRow = table[headerRowIdx];
+      const agencyColIdx = headerRow.findIndex((c) => c && /^사업주체/.test(normCell(c)));
+      if (agencyColIdx < 0) continue;
+      // 우선 "상호"라고 명시된 행을 찾되(브라운스톤·천안), 실측(의왕역 SK VIEW
+      // 무순위): 이 표의 왼쪽 라벨 열("상호"/"법인등록번호"/"주소")이 pdfplumber
+      // 표 추출 시 통째로 None이 되어 라벨 자체가 없는 경우가 있다 — 이때는
+      // "숫자·공백·하이픈만으로 된 값(법인등록번호로 추정)"이 아닌 첫 데이터 행을
+      // 상호로 간주한다(사업주체 표는 항상 상호→법인등록번호→주소 순으로 나온다는
+      // 점을 이용, 이번 4건 모두 이 순서였음).
+      const explicitRow = table.find((r, i) => i > headerRowIdx && normCell(r[0]) === "상호");
+      if (explicitRow) {
+        const value = explicitRow[agencyColIdx]?.trim();
+        if (value) return value;
+      }
+      for (let i = headerRowIdx + 1; i < table.length; i++) {
+        const cell = table[i][agencyColIdx]?.trim();
+        if (cell && !/^[\d\s-]+$/.test(cell)) return cell;
+      }
+    }
+  }
+  warnings.push(
+    "사업주체(시행사) 이름을 찾지 못함 — '구분/상호/법인등록번호/주소' 형태의 사업주체 표를 이 문서에서 찾지 못했거나 표 구조가 다름",
+  );
+  return undefined;
+}
 
 function buildSpecialSupplyTracks(
   text: string,
   groups: { groupA?: SavingsSpec; groupB?: SavingsSpec },
+  householdByType: Partial<Record<SpecialSupplyKey, "무주택세대구성원" | "무주택세대주">>,
+  regionText: string,
   warnings: ParseWarnings,
 ) {
   const tracks = [] as HousingProgram["eligibilityTracks"];
   for (const def of SPECIAL_SUPPLY_TYPES) {
     const savings = def.group === "A" ? groups.groupA : groups.groupB;
-    const conditions: RuleCondition[] = [
-      { type: "residency", region: "서울특별시 또는 수도권(인천광역시, 경기도)" },
-      { type: "household-status", value: def.household },
-    ];
+    const household = householdByType[def.key];
+    const conditions: RuleCondition[] = [{ type: "residency", region: regionText }];
+    if (household) {
+      conditions.push({ type: "household-status", value: household });
+    } else {
+      conditions.push({
+        type: "custom",
+        description: "무주택 요건(무주택세대구성원/무주택세대주 구분)을 문서에서 자동으로 확인하지 못함 — 사람 확인 필요",
+      });
+    }
     if (savings?.minMembershipMonths != null) {
       conditions.push({ type: "savings-account", minMembershipMonths: savings.minMembershipMonths });
     } else {
@@ -682,10 +860,14 @@ function buildSpecialSupplyTracks(
   return tracks;
 }
 
-function buildGeneralSupplyTracks(general: { rank1Months?: number; rank2AnyAccount: boolean }, warnings: ParseWarnings) {
+function buildGeneralSupplyTracks(
+  general: { rank1Months?: number; rank2AnyAccount: boolean },
+  regionText: string,
+  warnings: ParseWarnings,
+) {
   const tracks: HousingProgram["eligibilityTracks"] = [];
   const rank1Conditions: RuleCondition[] = [
-    { type: "residency", region: "서울특별시 또는 수도권(인천광역시, 경기도)" },
+    { type: "residency", region: regionText },
     { type: "custom", description: "성년자(만19세 이상) 또는 세대주인 미성년자(자녀양육·형제자매부양) — 스키마에 나이 하한 조건이 없어 custom" },
   ];
   if (general.rank1Months != null) {
@@ -702,7 +884,7 @@ function buildGeneralSupplyTracks(general: { rank1Months?: number; rank2AnyAccou
   });
 
   const rank2Conditions: RuleCondition[] = [
-    { type: "residency", region: "서울특별시 또는 수도권(인천광역시, 경기도)" },
+    { type: "residency", region: regionText },
     { type: "custom", description: "성년자(만19세 이상) 또는 세대주인 미성년자(자녀양육·형제자매부양) — 스키마에 나이 하한 조건이 없어 custom" },
   ];
   if (general.rank2AnyAccount) {
@@ -731,26 +913,13 @@ export function parseFullNotice(pdf: PdfExtraction): { program: HousingProgram; 
     warnings.push("최초 입주자모집공고일을 찾지 못함");
   }
 
-  const agencyMatch = text.match(/사업주체\s*시공사[\s\S]{0,20}?상호\s*([^\s]+(?:\s[^\s]+)*?)\s+([^\s]+주식회사|[^\s]+㈜|\S+건설\s*주식회사)/);
-  // 실측: "■ 사업주체 현황" 표(브라운스톤 월곡 센트럴 71쪽)는 "구분/상호/법인등록번호/주소"
-  // 행렬 구조라 표에서 직접 뽑는 편이 안전하다 — 아래에서 표 기반으로 재시도.
-  let agency: string | undefined = agencyMatch?.[1];
-  const agencyPage = findPage(pdf, /사업주체\s*현황/);
-  if (agencyPage) {
-    const t = agencyPage.tables.find((tb) => tb.some((r) => r.some((c) => c && /상호/.test(c))));
-    const row = t?.find((r) => r.some((c) => c && /상호/.test(c)));
-    if (row) {
-      const idx = row.findIndex((c) => c && /상호/.test(c));
-      agency = row[idx + 1]?.trim() ?? agency;
-    }
-  }
-  if (!agency) warnings.push("사업주체(시행사) 이름을 찾지 못함");
+  const agency = parseAgency(pdf, warnings);
 
-  if (!COMMON_RESIDENCY_RE.test(text.replace(/\s+/g, ""))) {
-    warnings.push("'서울특별시 거주 또는 수도권(인천/경기) 거주' 공통 지역요건 문구를 찾지 못함");
-  }
+  const regionInfo = parseRegionInfo(pdf, warnings);
+  const regionText = regionConditionText(regionInfo);
 
   const groups = parseSpecialSupplyGroups(text, warnings);
+  const householdByType = parseHouseholdStatusByType(text, warnings);
   const general = parseGeneralSupplySavings(text, warnings);
   const gajeomRubric = parseNationalGajeomRubric(pdf, warnings);
 
@@ -763,7 +932,10 @@ export function parseFullNotice(pdf: PdfExtraction): { program: HousingProgram; 
       "확인은 되었으나(14~21쪽) 현재 스키마가 '소득 % 범위 + 자산 대체' 구조를 표현하지 못해 구조화하지 않음 — custom 조건으로만 남김.",
   );
 
-  const eligibilityTracks = [...buildSpecialSupplyTracks(text, groups, warnings), ...buildGeneralSupplyTracks(general, warnings)];
+  const eligibilityTracks = [
+    ...buildSpecialSupplyTracks(text, groups, householdByType, regionText, warnings),
+    ...buildGeneralSupplyTracks(general, regionText, warnings),
+  ];
 
   const supplyUnits = parseSupplyUnits(pdf, warnings);
 
