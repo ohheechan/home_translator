@@ -1,0 +1,32 @@
+From 63d52cda7dcaa969bcee2b4277b08e88f1f407b0 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Sep 2026 01:49:14 +0000
+Subject: [PATCH] =?UTF-8?q?scratch/=20=EB=94=94=EB=A0=89=ED=84=B0=EB=A6=AC?=
+ =?UTF-8?q?=EB=A5=BC=20gitignore=EC=97=90=20=EC=B6=94=EA=B0=80?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+아티팩트/문서 작성용 임시 HTML 파일을 두는 곳이라 앱 소스가 아님 —
+저장소에 추적하지 않도록 제외.
+
+Co-Authored-By: Claude Sonnet 5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01EVb9JeRCus9pf5MBpW1cEv
+---
+ .gitignore | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/.gitignore b/.gitignore
+index 6514185..93a4109 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -22,3 +22,6 @@ __pycache__/
+ # misc
+ .DS_Store
+ *.log
++
++# scratch files used to build artifacts/docs — not application source
++scratch/
+-- 
+2.43.0
+
