@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { Step, WizardState } from "../types";
 import type { BaseProfile, UserProfile } from "../../../types/profile";
 import { evaluateProgram, type TrackEvaluation } from "../../../engine/eligibility";
@@ -8,6 +8,29 @@ import { computeScore } from "../../../engine/scoring";
 import { presentTrackResult, type PresentedResult } from "../../../engine/present";
 import { matchLoanProducts } from "../../../engine/loan-match";
 import type { LoanMatchResult } from "../../../types/loan";
+import type { MarketSummary } from "../../../server/rtms";
+import type { BaseRateInfo } from "../../../server/ecos";
+
+// data/regional-competition-rate.ts는 868행짜리 정적 데이터 파일이라 클라이언트
+// 번들에 통째로 실리지 않도록 여기서는 타입만 가볍게 다시 선언해서 쓴다(실제 데이터는
+// /api/regional-competition 서버 라우트에서만 읽는다).
+interface CompetitionFieldLike {
+  kind: "ratio" | "shortfall";
+  value?: number | null;
+  count?: number | null;
+}
+interface RegionalTrendRow {
+  month: string;
+  generalRate: CompetitionFieldLike;
+  specialRate: CompetitionFieldLike;
+}
+
+function formatCompetitionField(field: CompetitionFieldLike): string {
+  if (field.kind === "shortfall") {
+    return field.count != null ? `미달(△${field.count})` : "미달";
+  }
+  return field.value != null ? `${field.value.toFixed(1)}대1` : "정보 없음";
+}
 
 interface Props {
   state: WizardState;
@@ -151,6 +174,40 @@ export default function Result({ state, goTo, onRestart }: Props) {
     return matchLoanProducts(state.base, state.detail);
   }, [state.base, state.detail]);
 
+  // 참고용 시장 데이터 — 당첨 시 이 조건이 시세 대비 얼마나 유리한지 감을 잡는 용도라
+  // 자격 판정 자체와는 무관하다. 실패해도 조용히 비워두고(신청 가능 여부 판정을
+  // 막지 않음), district가 없으면 애초에 요청하지 않는다.
+  const district = state.base.residenceDistrict;
+  const [marketData, setMarketData] = useState<{ rent: MarketSummary | null; trade: MarketSummary | null } | null>(
+    null,
+  );
+  const [marketLoading, setMarketLoading] = useState(false);
+  const [trendRows, setTrendRows] = useState<RegionalTrendRow[] | null>(null);
+  const [baseRate, setBaseRate] = useState<BaseRateInfo | null>(null);
+
+  useEffect(() => {
+    if (!district) return;
+    setMarketLoading(true);
+    fetch(`/api/market-data?district=${encodeURIComponent(district)}`)
+      .then((r) => r.json())
+      .then((json) => {
+        if (!json.error) setMarketData({ rent: json.rent ?? null, trade: json.trade ?? null });
+      })
+      .catch(() => {})
+      .finally(() => setMarketLoading(false));
+  }, [district]);
+
+  useEffect(() => {
+    fetch(`/api/regional-competition?region=서울&months=6`)
+      .then((r) => r.json())
+      .then((json) => setTrendRows(json.rows ?? null))
+      .catch(() => {});
+    fetch(`/api/base-rate`)
+      .then((r) => r.json())
+      .then((json) => setBaseRate(json.rate ?? null))
+      .catch(() => {});
+  }, []);
+
   if (!program || !evaluation) {
     return (
       <div>
@@ -191,9 +248,72 @@ export default function Result({ state, goTo, onRestart }: Props) {
         </button>
       )}
 
+      {(marketLoading || marketData?.rent || marketData?.trade || (trendRows && trendRows.length > 0)) && (
+        <div style={{ marginTop: 28 }}>
+          <h2>참고할 수 있는 시장 데이터</h2>
+          <p className="lead" style={{ marginBottom: 14 }}>
+            당첨 시 이 조건이 시세 대비 얼마나 유리한지 가늠할 수 있도록 국토교통부·한국부동산원
+            실거래 데이터를 참고로 보여드려요. 공고 조건과 직접 비교되는 수치는 아니에요.
+          </p>
+
+          {marketLoading && <div className="spinner-text">시세 정보를 불러오는 중…</div>}
+
+          {marketData?.rent && (
+            <div className="card">
+              <strong style={{ fontSize: 15 }}>{district} 아파트 전세 실거래 시세</strong>
+              <p className="hint" style={{ marginTop: 6 }}>
+                {marketData.rent.dealYm.slice(0, 4)}년 {Number(marketData.rent.dealYm.slice(4))}월 실거래 기준,
+                순수 전세 {marketData.rent.sampleCount}건 평균
+              </p>
+              <div className="total-score" style={{ marginTop: 4, fontSize: 22 }}>
+                {marketData.rent.avgDepositManwon != null
+                  ? `${(marketData.rent.avgDepositManwon / 10000).toFixed(1)}억원`
+                  : "정보 없음"}
+              </div>
+            </div>
+          )}
+
+          {marketData?.trade && (
+            <div className="card">
+              <strong style={{ fontSize: 15 }}>{district} 아파트 매매 실거래 시세</strong>
+              <p className="hint" style={{ marginTop: 6 }}>
+                {marketData.trade.dealYm.slice(0, 4)}년 {Number(marketData.trade.dealYm.slice(4))}월 실거래 기준,{" "}
+                {marketData.trade.sampleCount}건 평균
+              </p>
+              <div className="total-score" style={{ marginTop: 4, fontSize: 22 }}>
+                {marketData.trade.avgDealAmountManwon != null
+                  ? `${(marketData.trade.avgDealAmountManwon / 10000).toFixed(1)}억원`
+                  : "정보 없음"}
+              </div>
+            </div>
+          )}
+
+          {trendRows && trendRows.length > 0 && (
+            <div className="card">
+              <strong style={{ fontSize: 15 }}>서울 청약 경쟁률 최근 추이(일반공급)</strong>
+              <p className="hint" style={{ marginTop: 6, marginBottom: 4 }}>
+                한국부동산원 집계, 서울 전체 월별 수치예요(자치구 단위 아님).
+              </p>
+              {trendRows.map((row) => (
+                <div className="checklist-item" key={row.month}>
+                  <div>{row.month}</div>
+                  <span className="badge badge-warn">{formatCompetitionField(row.generalRate)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {loanMatches && loanMatches.length > 0 && (
         <div style={{ marginTop: 28 }}>
           <h2>참고할 수 있는 정책대출</h2>
+          {baseRate && (
+            <p className="hint" style={{ marginBottom: 10 }}>
+              참고: {baseRate.yearMonth} 기준 한국은행 기준금리는 연 {baseRate.ratePercent}%예요. 정책대출
+              실제 금리는 이보다 우대되는 경우가 많으니 아래 상품별 안내를 확인하세요.
+            </p>
+          )}
           <p className="lead" style={{ marginBottom: 14 }}>
             당첨 시 전세보증금 마련에 참고할 수 있는 정책대출·이자지원이에요. 입력하신 정보만으로는
             정확한 대출 자격을 확정할 수 없어 가능성만 보여드려요.

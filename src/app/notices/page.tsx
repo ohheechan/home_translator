@@ -4,7 +4,14 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { NoticeListItem } from "../../server/applyhome";
 import type { ShNoticeDetail, ShNoticeListItem } from "../../server/sh-portal";
+import type { CompetitionRow, SpecialSupplyRow, WinningScoreRow } from "../../server/applyhome-competition";
 import { fileToBase64 } from "../../parser/analyze-pdf";
+
+interface AhCompetitionData {
+  competition: CompetitionRow[];
+  scores: WinningScoreRow[];
+  specialSupply: SpecialSupplyRow[];
+}
 
 type Tab = "sh" | "applyhome";
 
@@ -35,6 +42,11 @@ export default function NoticesPage() {
   const [ahItems, setAhItems] = useState<NoticeListItem[] | null>(null);
   const [ahLoading, setAhLoading] = useState(false);
   const [ahError, setAhError] = useState<string | null>(null);
+
+  const [ahOpenIndex, setAhOpenIndex] = useState<number | null>(null);
+  const [ahDetail, setAhDetail] = useState<AhCompetitionData | null>(null);
+  const [ahDetailLoading, setAhDetailLoading] = useState(false);
+  const [ahDetailError, setAhDetailError] = useState<string | null>(null);
 
   useEffect(() => {
     if (tab !== "sh") return;
@@ -114,6 +126,32 @@ export default function NoticesPage() {
       return;
     }
     openDetail(seq);
+  }
+
+  // 청약홈 탭 아코디언 — 공고를 펼치면 그 공고의 지난 접수 경쟁률·당첨가점·특별공급
+  // 배정현황을 조회한다(houseManageNo/pblancNo가 있어야 조회 가능).
+  function toggleAhDetail(i: number, item: NoticeListItem) {
+    if (ahOpenIndex === i) {
+      setAhOpenIndex(null);
+      return;
+    }
+    setAhOpenIndex(i);
+    setAhDetail(null);
+    setAhDetailError(null);
+    if (!item.houseManageNo || !item.pblancNo) {
+      setAhDetailError("이 공고는 관리번호 정보가 없어 경쟁률을 조회할 수 없어요.");
+      return;
+    }
+    setAhDetailLoading(true);
+    const params = new URLSearchParams({ houseManageNo: item.houseManageNo, pblancNo: item.pblancNo });
+    fetch(`/api/applyhome-competition?${params.toString()}`)
+      .then((r) => r.json())
+      .then((json) => {
+        if (json.error) throw new Error(json.error);
+        setAhDetail(json);
+      })
+      .catch((e) => setAhDetailError(e instanceof Error ? e.message : "경쟁률 정보를 가져오지 못했어요."))
+      .finally(() => setAhDetailLoading(false));
   }
 
   async function importAndAnalyze(seq: string) {
@@ -298,32 +336,130 @@ export default function NoticesPage() {
               <p className="hint">현재 서울 지역으로 조회되는 공고가 없어요.</p>
             </div>
           )}
-          {ahItems?.map((item, i) => (
-            <div key={i} className="card">
-              <div className="row" style={{ alignItems: "baseline", justifyContent: "space-between" }}>
-                <strong style={{ fontSize: 15 }}>{item.houseName}</strong>
-                <span className="badge badge-warn" style={{ flexShrink: 0, marginLeft: 8 }}>
-                  {item.houseType}
-                </span>
+          {ahItems?.map((item, i) => {
+            const isOpen = ahOpenIndex === i;
+            return (
+              <div key={i} className="notice-item">
+                <div
+                  className={`card notice-card ${isOpen ? "open" : ""}`}
+                  style={{ cursor: "pointer" }}
+                  onClick={() => toggleAhDetail(i, item)}
+                >
+                  <div className="row" style={{ alignItems: "baseline", justifyContent: "space-between" }}>
+                    <strong style={{ fontSize: 15 }}>{item.houseName}</strong>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0, marginLeft: 8 }}>
+                      <span className="badge badge-warn">{item.houseType}</span>
+                      <span className={`notice-chevron ${isOpen ? "open" : ""}`} aria-hidden="true">
+                        ▾
+                      </span>
+                    </div>
+                  </div>
+                  <p className="hint" style={{ marginTop: 6 }}>
+                    {item.agency || "사업주체 정보 없음"}
+                  </p>
+                  <p className="hint">{item.address}</p>
+                  <p className="hint">
+                    접수 {item.receiptStart || "미정"} ~ {item.receiptEnd || "미정"}
+                  </p>
+                </div>
+
+                <div className={`notice-detail-collapse ${isOpen ? "open" : ""}`}>
+                  <div className="notice-detail-inner">
+                    <div className="card notice-detail-card">
+                      {ahDetailLoading && <div className="spinner-text">경쟁률 정보를 불러오는 중…</div>}
+                      {ahDetailError && <div className="error-box">{ahDetailError}</div>}
+                      {ahDetail && (
+                        <>
+                          {/* 접수 0건인 순위/지역 조합(예: 해당지역 1순위에서 이미 마감된 경우의
+                              2순위·기타지역 행)은 정보량이 없어 목록만 어수선하게 해서 뺀다. */}
+                          {(() => {
+                            const meaningful = ahDetail.competition.filter(
+                              (c) => c.applyCount > 0 || c.competitionRate !== "-",
+                            );
+                            return meaningful.length > 0 ? (
+                              <>
+                                <p className="hint" style={{ marginBottom: 8 }}>지난 접수 결과(경쟁률)</p>
+                                {meaningful.map((c, ci) => (
+                                  <div className="checklist-item" key={ci}>
+                                    <div>
+                                      <div>
+                                        {c.houseType} · {c.rank}순위 · {c.resideArea}
+                                      </div>
+                                      <div className="detail">
+                                        공급 {c.supplyCount}세대 · 접수 {c.applyCount}건
+                                      </div>
+                                    </div>
+                                    <span className="badge badge-warn">{c.competitionRate}</span>
+                                  </div>
+                                ))}
+                              </>
+                            ) : (
+                              <p className="hint">
+                                아직 접수 결과(경쟁률)가 공개되지 않았어요 — 접수 마감 전이거나 발표 전일 수
+                                있어요.
+                              </p>
+                            );
+                          })()}
+
+                          {(() => {
+                            // 접수가 없어 가점 자체가 없는 지역(0/0/0)은 빼고 보여준다.
+                            const meaningfulScores = ahDetail.scores.filter((s) => s.avgScore !== "0");
+                            return (
+                              meaningfulScores.length > 0 && (
+                                <>
+                                  <p className="hint" style={{ margin: "14px 0 8px" }}>
+                                    당첨 가점(참고용)
+                                  </p>
+                                  {meaningfulScores.map((s, si) => (
+                                    <div className="checklist-item" key={si}>
+                                      <div>
+                                        {s.houseType} · {s.resideArea}
+                                      </div>
+                                      <div className="detail">
+                                        최저 {s.lowestScore}점 · 평균 {s.avgScore}점 · 최고 {s.topScore}점
+                                      </div>
+                                    </div>
+                                  ))}
+                                </>
+                              )
+                            );
+                          })()}
+
+                          {ahDetail.specialSupply.length > 0 && (
+                            <>
+                              <p className="hint" style={{ margin: "14px 0 8px" }}>
+                                특별공급 배정 세대수
+                              </p>
+                              <p style={{ fontSize: 13.5, margin: 0 }}>
+                                {ahDetail.specialSupply.map((s) => `${s.category} ${s.supplyCount}세대`).join(" · ")}
+                              </p>
+                            </>
+                          )}
+                        </>
+                      )}
+                      {item.detailUrl && (
+                        <a
+                          className="btn btn-secondary"
+                          style={{ marginTop: 14 }}
+                          href={item.detailUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          청약홈에서 원문 보기
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                </div>
               </div>
-              <p className="hint" style={{ marginTop: 6 }}>
-                {item.agency || "사업주체 정보 없음"}
-              </p>
-              <p className="hint">{item.address}</p>
-              <p className="hint">
-                접수 {item.receiptStart || "미정"} ~ {item.receiptEnd || "미정"}
-              </p>
-              {item.detailUrl && (
-                <a className="btn btn-secondary" href={item.detailUrl} target="_blank" rel="noreferrer">
-                  청약홈에서 원문 보기
-                </a>
-              )}
-            </div>
-          ))}
+            );
+          })}
           <p className="hint" style={{ marginTop: 4 }}>
             청약홈 API는 목록·접수기간 같은 정보만 주고 공고문 PDF 자체는 주지 않아요
             (기관마다 원문을 신문·자체 홈페이지 등 서로 다른 곳에 올리기 때문). 자격
-            분석까지 하려면 원문 링크에서 PDF를 받아 홈 화면에서 업로드해주세요.
+            분석까지 하려면 원문 링크에서 PDF를 받아 홈 화면에서 업로드해주세요. 공고를 펼치면
+            지난 접수의 경쟁률·당첨가점도 참고로 볼 수 있어요(한국부동산원 제공, 접수/발표 전에는
+            비어있을 수 있어요).
           </p>
         </>
       )}
