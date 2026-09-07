@@ -366,9 +366,17 @@ export default function NoticesPage() {
                 <div className={`notice-detail-collapse ${isOpen ? "open" : ""}`}>
                   <div className="notice-detail-inner">
                     <div className="card notice-detail-card">
-                      {ahDetailLoading && <div className="spinner-text">경쟁률 정보를 불러오는 중…</div>}
-                      {ahDetailError && <div className="error-box">{ahDetailError}</div>}
-                      {ahDetail && (
+                      {/* isOpen으로 한 번 더 감싸는 이유: 아코디언은 CSS(grid-template-rows)로
+                          접힌 패널의 "높이"만 0으로 줄이지 DOM에서 들어내진 않는다. 즉 접힌
+                          카드들의 패널도 계속 DOM에 남아있는데, 게이트 없이 ahDetail만 보고
+                          그리면 화면엔 열린 카드만 보여도(육안으로는 문제 없어도) 다른 접힌
+                          카드들 속에 "지금 막 조회한 엉뚱한 공고의 경쟁률"이 숨어있는 상태가
+                          된다 — 스크린리더나 페이지 텍스트 추출에는 그대로 노출되는 잘못된
+                          데이터라 SH 탭의 detail.seq === item.seq 패턴과 동일하게 카드별로
+                          게이트를 건다. */}
+                      {isOpen && ahDetailLoading && <div className="spinner-text">경쟁률 정보를 불러오는 중…</div>}
+                      {isOpen && ahDetailError && <div className="error-box">{ahDetailError}</div>}
+                      {isOpen && ahDetail && (
                         <>
                           {/* 접수 0건인 순위/지역 조합(예: 해당지역 1순위에서 이미 마감된 경우의
                               2순위·기타지역 행)은 정보량이 없어 목록만 어수선하게 해서 뺀다. */}
