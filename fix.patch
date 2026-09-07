@@ -1,0 +1,55 @@
+From 71601716c889d744237f762a8b75051cdd8ddd9f Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Sep 2026 03:03:17 +0000
+Subject: [PATCH] =?UTF-8?q?=EC=B2=AD=EC=95=BD=ED=99=88=20=ED=83=AD=20?=
+ =?UTF-8?q?=EC=95=84=EC=BD=94=EB=94=94=EC=96=B8:=20=EC=A0=91=ED=9E=8C=20?=
+ =?UTF-8?q?=EC=B9=B4=EB=93=9C=EC=97=90=20=EB=8B=A4=EB=A5=B8=20=EA=B3=B5?=
+ =?UTF-8?q?=EA=B3=A0=20=EA=B2=BD=EC=9F=81=EB=A5=A0=EC=9D=B4=20=EC=88=A8?=
+ =?UTF-8?q?=EC=96=B4=EC=9E=88=EB=8D=98=20=EB=AC=B8=EC=A0=9C=20=EC=88=98?=
+ =?UTF-8?q?=EC=A0=95?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+notice-detail-collapse는 CSS(grid-template-rows)로 높이만 접기 때문에 접힌
+카드도 DOM에는 그대로 남는다. ahDetail을 카드별로 게이트하지 않고 그렸더니
+육안으로는 문제 없어도(접힌 패널은 안 보이므로) 실제로는 모든 카드의 숨은
+패널에 "방금 조회한 엉뚱한 공고"의 경쟁률·가점·특별공급 데이터가 그대로
+들어있었다 — 스크린리더나 텍스트 추출 시 노출되는 실질적 오류. SH 탭이 이미
+쓰던 identity 게이트(detail.seq === item.seq) 패턴을 그대로 적용해
+isOpen(=ahOpenIndex === i)으로 감쌌다.
+
+Co-Authored-By: Claude Sonnet 5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01EVb9JeRCus9pf5MBpW1cEv
+---
+ src/app/notices/page.tsx | 14 +++++++++++---
+ 1 file changed, 11 insertions(+), 3 deletions(-)
+
+diff --git a/src/app/notices/page.tsx b/src/app/notices/page.tsx
+index 8656853..dddd30f 100644
+--- a/src/app/notices/page.tsx
++++ b/src/app/notices/page.tsx
+@@ -366,9 +366,17 @@ export default function NoticesPage() {
+                 <div className={`notice-detail-collapse ${isOpen ? "open" : ""}`}>
+                   <div className="notice-detail-inner">
+                     <div className="card notice-detail-card">
+-                      {ahDetailLoading && <div className="spinner-text">경쟁률 정보를 불러오는 중…</div>}
+-                      {ahDetailError && <div className="error-box">{ahDetailError}</div>}
+-                      {ahDetail && (
++                      {/* isOpen으로 한 번 더 감싸는 이유: 아코디언은 CSS(grid-template-rows)로
++                          접힌 패널의 "높이"만 0으로 줄이지 DOM에서 들어내진 않는다. 즉 접힌
++                          카드들의 패널도 계속 DOM에 남아있는데, 게이트 없이 ahDetail만 보고
++                          그리면 화면엔 열린 카드만 보여도(육안으로는 문제 없어도) 다른 접힌
++                          카드들 속에 "지금 막 조회한 엉뚱한 공고의 경쟁률"이 숨어있는 상태가
++                          된다 — 스크린리더나 페이지 텍스트 추출에는 그대로 노출되는 잘못된
++                          데이터라 SH 탭의 detail.seq === item.seq 패턴과 동일하게 카드별로
++                          게이트를 건다. */}
++                      {isOpen && ahDetailLoading && <div className="spinner-text">경쟁률 정보를 불러오는 중…</div>}
++                      {isOpen && ahDetailError && <div className="error-box">{ahDetailError}</div>}
++                      {isOpen && ahDetail && (
+                         <>
+                           {/* 접수 0건인 순위/지역 조합(예: 해당지역 1순위에서 이미 마감된 경우의
+                               2순위·기타지역 행)은 정보량이 없어 목록만 어수선하게 해서 뺀다. */}
+-- 
+2.43.0
+
