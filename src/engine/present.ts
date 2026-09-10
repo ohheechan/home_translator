@@ -54,6 +54,7 @@ const CONDITION_LABELS: Record<RuleCondition["type"], string> = {
   "supply-method": "공급방식",
   "applicant-rank": "순위",
   "dual-income": "맞벌이 여부",
+  "household-size": "세대원수 요건",
   residency: "거주지역 요건",
   "savings-account": "청약통장 요건",
   "household-status": "무주택·주거약자 요건",

@@ -18,7 +18,7 @@ import { allText, findPage, type PdfExtraction, type ParseWarnings } from "./typ
 
 // ── 서브타입 판별 ────────────────────────────────────────────────
 
-export type ApplyhomeSubtype = "full-notice" | "musuni-notice" | "unknown";
+export type ApplyhomeSubtype = "full-notice" | "musuni-notice" | "sinhonhuimang-fcfs-notice" | "unknown";
 
 /**
  * "정식 공고"(특별공급+일반공급)인지 "무순위(사후) 공고"(단순 자격만)인지 판별한다.
@@ -33,6 +33,20 @@ export function detectApplyhomeSubtype(pdf: PdfExtraction): ApplyhomeSubtype {
   if (titleLine && /무순위/.test(titleLine)) return "musuni-notice";
 
   const text = allText(pdf);
+
+  // 실측(울산다운2 A-9블록 신혼희망타운 추가 입주자모집공고, LH, 2026-09-10): 이
+  // 서브타입은 titleLine 기반 탐지를 못 쓴다 — 표지 제목 배너가 볼드 효과를 위해
+  // 글자를 15~17회씩 겹쳐 그려서 pdfplumber가 "울울울울...산산산산..." 식으로
+  // 중복 추출하는 바람에, 위 titleLine(`/입주자모집공고/` 첫 매치 줄)이 표지가 아니라
+  // 본문의 엉뚱한 문장으로 잡힌다(아래 extractSinhonhuimangTitle 코멘트 참고). 그래서
+  // 표지 대신 본문 전체에서 이 상품의 핵심 앵커 두 개(신혼희망타운 + "~에 한해
+  // 선착순 동호지정이 가능")가 함께 있는지로 판별한다. 표본 1건이라 다른 LH
+  // 상품(행복주택 등)의 선착순 공고도 같은 문구를 쓰는지는 확인되지 않았음 — 그래서
+  // 일부러 "신혼희망타운" 문구까지 같이 요구해 범위를 좁혔다(과잉 일반화 방지).
+  if (/신혼희망타운/.test(text) && /에\s*한해\s*선착순\s*동호지정이\s*가능/.test(text)) {
+    return "sinhonhuimang-fcfs-notice";
+  }
+
   if (/4-1\s*기관추천\s*특별공급/.test(text) && /가점항목/.test(text)) return "full-notice";
 
   return "unknown";
@@ -359,6 +373,340 @@ function parseMusuniSupplyUnits(pdf: PdfExtraction, warnings: ParseWarnings): Ap
   }
   if (units.length === 0) warnings.push("잔여세대수 표에서 주택형 데이터 행을 하나도 읽지 못함");
   return units;
+}
+
+// ── 신혼희망타운 선착순(추가) 공고 서브타입 ──────────────────────────
+
+/**
+ * 실측(울산다운2 A-9블록 신혼희망타운 추가 입주자모집공고, LH, 2026-09-10): 이
+ * 문서 표지의 제목 배너는 pdfplumber 추출 시 글자마다 15~17회 연속 중복 추출된다
+ * (표제 줄은 "울"이 정확히 17회 연속, 부제 줄은 "선"이 15회 연속 — 줄마다 배수가
+ * 다르다. 볼드 효과를 내려고 PDF가 같은 글자 획을 여러 번 겹쳐 그리는 방식으로
+ * 보인다). 공백은 중복되지 않는다(실측 확인).
+ *
+ * 단순히 "3회 이상 연속되면 1개로 접기"는 틀린다 — 실측: "공공분양"의 "공공"은
+ * 원문에 실제로 2번 연속(정상적인 겹말)인데, 렌더링 중복까지 겹쳐 "공"이 34회
+ * (17×2) 연속으로 나온다. 이걸 무조건 1개로 접으면 "공분양"이 되어 원문이
+ * 손상된다. 대신 같은 문자의 연속 반복 횟수(run-length)를 전부 세어, 그중
+ * "복수(2회 이상)"인 run들의 최솟값을 이 줄의 "렌더링 배수"로 보고(정상적으로
+ * 1번만 나오는 글자는 배수만큼, 원문에서 2번 겹치는 글자는 배수의 2배만큼
+ * 나온다는 원리 — 실측으로 확인된 최솟값이 항상 배수 자체였음), 각 run을 그
+ * 배수로 나눈 몫만큼만 복원한다. 반복 run이 전혀 없는 줄(배수 정보 없음)은
+ * 원문 그대로 돌려줘 정상 문장을 손상시키지 않는다.
+ */
+function collapseRepeatedGlyphs(line: string): string {
+  const runs: { ch: string; count: number }[] = [];
+  for (const ch of line) {
+    const last = runs[runs.length - 1];
+    if (last && last.ch === ch) last.count++;
+    else runs.push({ ch, count: 1 });
+  }
+  const multiCounts = runs.filter((r) => r.count > 1).map((r) => r.count);
+  if (multiCounts.length === 0) return line;
+  const factor = Math.min(...multiCounts);
+  return runs.map((r) => r.ch.repeat(Math.max(1, Math.round(r.count / factor)))).join("");
+}
+
+/**
+ * 위 아티팩트 때문에 detectApplyhomeSubtype/parseMusuniNotice가 쓰는 일반적인
+ * "titleLine = 첫 번째로 '입주자모집공고'를 포함하는 줄" 방식은 이 문서에서
+ * 표지가 아니라 본문의 엉뚱한 문장을 집어온다(그 문장에도 '입주자모집공고일'이
+ * 포함돼 있어서). 대신 "접었을 때 원래 길이의 1/3 이하로 줄고, 접은 결과에
+ * '입주자모집공고'가 포함된 줄"만 표지 제목 후보로 본다. 표지 제목이 부제(예:
+ * "(선착순 동호지정, ...)")까지 포함해 두 줄로 나뉘어 있으면(실측: 이 문서가 그럼)
+ * 바로 다음 줄도 같은 아티팩트를 보이는 경우 이어붙인다.
+ */
+function extractSinhonhuimangTitle(pdf: PdfExtraction, warnings: ParseWarnings): string | undefined {
+  const lines = pdf.pages[0]?.text.split("\n") ?? [];
+  const isCompressedArtifact = (raw: string, collapsed: string) => raw.length > 15 && collapsed.length * 3 < raw.length;
+
+  for (let i = 0; i < lines.length; i++) {
+    const collapsed = collapseRepeatedGlyphs(lines[i]);
+    if (!isCompressedArtifact(lines[i], collapsed) || !/입주자모집공고/.test(collapsed)) continue;
+    let title = collapsed.trim();
+    const next = lines[i + 1];
+    if (next) {
+      const nextCollapsed = collapseRepeatedGlyphs(next);
+      if (isCompressedArtifact(next, nextCollapsed)) title += nextCollapsed.trim();
+    }
+    return title;
+  }
+  warnings.push(
+    "표지 제목 배너를 찾지 못함 — 이 문서는 표지 제목이 글자 중복 렌더링(볼드 효과 추정)으로 추출되어 일반 탐지 로직이 못 찾을 수 있음(원문 1쪽 확인 필요)",
+  );
+  return undefined;
+}
+
+type SinhonhuimangCategoryKey = "신혼부부" | "예비신혼부부" | "한부모가족";
+
+/**
+ * "Ⅱ 신청자격, 무주택세대구성원 및 주택소유여부 판정 기준 → 1. 신청자격" 절의
+ * ①~③ 자격 정의 문단을 원문 그대로(요약·재서술 없이) 추출한다.
+ *
+ * 이번 실측의 핵심 발견: 표지(1쪽)의 "소득 및 자산요건, 거주지역, 신청자의
+ * 청약저축 가입여부, 과거당첨사실여부를 불문합니다"라는 문구만 보면 "제약이
+ * 거의 없다"고 착각하기 쉽지만, 이건 "이 네 가지는 안 본다"는 뜻일 뿐이다.
+ * 실제로는 "혼인 중(7년 이내 또는 6세 이하 자녀)이거나, 혼인 예정(예비신혼부부)
+ * 이거나, 한부모가족이어야 한다"는 이 상품(신혼희망타운) 고유의 핵심 자격이
+ * 본문 Ⅱ장에 별도로 존재하며, 표지 문구는 이 핵심 자격을 전혀 대체하지 않는다.
+ * 그래서 이 세 문단은 custom 조건으로라도 반드시 남겨야 한다 — 스키마가 혼인
+ * 기간·자녀 나이 같은 세부조건을 구조화해서 계산할 방법이 아직 없어(엔진에도
+ * 대응 프로필 필드가 없음) 원문 인용 그대로를 담는다.
+ */
+function parseSinhonhuimangCategories(
+  text: string,
+  warnings: ParseWarnings,
+): Partial<Record<SinhonhuimangCategoryKey, string>> {
+  const m1 = text.match(/①\s*신혼부부\s*[:：]/);
+  const m2 = text.match(/②\s*예비신혼부부\s*[:：]/);
+  const m3 = text.match(/③\s*한부모가족\s*[:：]/);
+  if (m1?.index == null || m2?.index == null || m3?.index == null) {
+    warnings.push(
+      "①신혼부부/②예비신혼부부/③한부모가족 자격 정의 문단(Ⅱ.1 신청자격)을 찾지 못함 — 이 상품의 핵심 자격조건(소득·자산과 별개로 존재)을 하나도 구조화하지 못함, 사람 확인 필요",
+    );
+    return {};
+  }
+  const endMatch = text.slice(m3.index).match(/■\s*유의사항/);
+  const endIdx = endMatch?.index != null ? m3.index + endMatch.index : m3.index + 1500;
+
+  // 실측: ③ 한부모가족 문단이 페이지 경계(6쪽→7쪽)를 넘어가는데, allText()가
+  // 페이지 텍스트를 그냥 이어붙이다 보니 6쪽 하단의 페이지 번호 각주("- 6 -")가
+  // 인용문 중간에 그대로 끼어든다 — 원문 인용의 정확성을 해치므로 제거한다.
+  const clean = (s: string) => s.replace(/-\s*\d{1,3}\s*-/g, " ").replace(/\s+/g, " ").trim();
+  return {
+    신혼부부: clean(text.slice(m1.index, m2.index)),
+    예비신혼부부: clean(text.slice(m2.index, m3.index)),
+    한부모가족: clean(text.slice(m3.index, endIdx)),
+  };
+}
+
+/**
+ * 이 서브타입의 공급대상 표는 mod02 기존 두 표(정식공고의 "주택관리번호/약식표기/
+ * 총공급세대수", 무순위의 "모델/약식표기/잔여세대수")와 열 구성이 전혀 다르다
+ * (실측: "블록/주택형/타입/발코니유형/세대당 주택면적(㎡)[세부 4열]/공유대지면적/
+ * 공급세대수[합계·기계약·금회공급 3열]/최고층수/1층세대수/입주지정기간"). 그래서
+ * 기존 parseSupplyUnits/parseMusuniSupplyUnits를 재사용하지 않고 이 표 전용으로
+ * 새로 짰다. 핵심은 "금회공급"(공공분양) 열 — "합계"(전체 세대)에서 "기계약"(이미
+ * 계약된 세대)을 뺀, 이번에 실제로 공급하는 잔여세대수다(뒤에 나오는 musuni의
+ * "잔여세대수"와 개념은 같은데 표 안에 3열로 나뉘어 계산돼 있는 점이 다름).
+ * 실측 검증: 개별 주택형별 금회공급 합(183+136+43+0+0+0=362)이 "합계"행의
+ * 금회공급(362)과 정확히 일치했다(59T1/T2/T3는 이번 회차 배정 0세대라 "-"로 표시됨,
+ * 55AH/55BH는 벽두께만 다른 구조변형이라 55A/55B와 세대수를 공유하고 별도 행에는
+ * 세대수 자체가 없음 — 헤더 3행 안에서 "금회공급" 열 값이 없는 행은 건너뛴다).
+ */
+function parseSinhonhuimangSupplyUnits(pdf: PdfExtraction, warnings: ParseWarnings): ApplyhomeSupplyUnit[] {
+  let header:
+    | {
+        page: number;
+        table: (string | null)[][];
+        modelCodeIdx: number;
+        typeIdx: number;
+        areaIdx: number;
+        thisRoundIdx: number;
+        dataStartRowIdx: number;
+      }
+    | undefined;
+
+  for (const page of pdf.pages) {
+    for (const table of page.tables) {
+      const headerRowIdx = table.findIndex((row) => findColIdx(row, /^주택형$/) >= 0 && findColIdx(row, /^타입$/) >= 0);
+      if (headerRowIdx < 0) continue;
+      const headerRow = table[headerRowIdx];
+      const modelCodeIdx = findColIdx(headerRow, /^주택형$/);
+      const typeIdx = findColIdx(headerRow, /^타입$/);
+
+      // "금회공급"·"주거전용" 서브헤더는 헤더행 바로 아래 몇 행 이내에 있다(3단
+      // 중첩 헤더: 합계/기계약/금회공급 → 그 아래 주거전용/주거공용/... 순) — 정확한
+      // 오프셋을 가정하지 않고 몇 행을 훑어 찾는다.
+      let thisRoundIdx = -1;
+      let areaIdx = -1;
+      let dataStartRowIdx = headerRowIdx + 1;
+      for (let i = headerRowIdx; i < Math.min(headerRowIdx + 4, table.length); i++) {
+        const row = table[i];
+        if (thisRoundIdx < 0) {
+          const r = findColIdx(row, /^금회공급/);
+          if (r >= 0) thisRoundIdx = r;
+        }
+        if (areaIdx < 0 && findColIdx(row, /^주거전용$/) >= 0) {
+          areaIdx = findColIdx(row, /^주거전용$/);
+          dataStartRowIdx = i + 1;
+        }
+      }
+      if (thisRoundIdx < 0) continue; // "타입"이라는 단어를 쓰는 다른 표일 수 있음 — 못 찾으면 다음 표로
+
+      header = { page: page.pageNumber, table, modelCodeIdx, typeIdx, areaIdx, thisRoundIdx, dataStartRowIdx };
+      break;
+    }
+    if (header) break;
+  }
+
+  if (!header) {
+    warnings.push("공급대상 표(주택형/타입/금회공급 등)를 찾지 못함 — 표 헤더 문구가 이 문서에서 다를 수 있음");
+    return [];
+  }
+  if (header.areaIdx < 0) {
+    warnings.push("공급대상 표에서 '주거전용' 면적 열을 찾지 못해 전용면적 없이 세대수만 추출됨");
+  }
+
+  const units: ApplyhomeSupplyUnit[] = [];
+  let sumThisRound = 0;
+  let declaredThisRound: number | undefined;
+
+  for (const row of header.table.slice(header.dataStartRowIdx)) {
+    const modelCodeCell = row[header.modelCodeIdx];
+    if (modelCodeCell != null && /^합\s*계$/.test(modelCodeCell.trim())) {
+      declaredThisRound = parseUnitCount(row[header.thisRoundIdx]);
+      continue;
+    }
+    const typeCell = row[header.typeIdx];
+    if (!typeCell) continue; // 빈 줄이거나 셀 병합으로 데이터가 없는 행 — 조용히 건너뜀
+    const thisRound = parseUnitCount(row[header.thisRoundIdx]);
+    // null(값 자체가 없음, "-" 아님)이면 55AH/55BH처럼 벽두께만 다른 구조변형
+    // 행이라 별도 물량이 없다는 뜻 — 조용히 건너뛴다("-"는 0세대로 정상 포함).
+    if (thisRound == null) continue;
+    const exclusiveAreaM2 = header.areaIdx >= 0 && row[header.areaIdx] ? parseFloat(row[header.areaIdx]!) : undefined;
+    units.push({
+      unitTypeNo: typeCell.trim(),
+      modelCode: modelCodeCell?.trim() ?? typeCell.trim(),
+      compactLabel: typeCell.trim(),
+      exclusiveAreaM2,
+      totalUnits: thisRound,
+    });
+    sumThisRound += thisRound;
+  }
+
+  if (units.length === 0) {
+    warnings.push(`공급대상 표(${header.page}쪽)를 찾았지만 주택형 데이터 행을 하나도 읽지 못함`);
+  } else if (declaredThisRound != null && declaredThisRound !== sumThisRound) {
+    warnings.push(
+      `공급대상 표 합계 검증 실패: 표의 "합계" 행 금회공급(${declaredThisRound}세대)과 주택형별 금회공급 합(${sumThisRound}세대)이 다름 — 표 추출이 일부 행을 놓쳤을 수 있음`,
+    );
+  }
+  return units;
+}
+
+/**
+ * LH 신혼희망타운 "선착순 동호지정" 추가(잔여세대) 공고 파서.
+ * docs/mod02-applyhome-apt-format.md 서브타입 3 참고.
+ *
+ * 표본 1건(울산다운2 A-9블록, LH 부산울산지역본부)만 확보한 상태 — SH·정식공고
+ * 처럼 여러 건 교차검증되지 않았다. "확인됨"이라 적은 것도 전부 이 문서 하나에서
+ * 직접 읽은 사실이고, 다른 LH 신혼희망타운 선착순 공고에도 그대로인지는 불명.
+ *
+ * 무순위(사후) 공고(parseMusuniNotice)와 겉보기엔 비슷하다("소득·자산·거주지역·
+ * 청약저축 불문") — 하지만 근본적으로 다른 두 가지가 있다: (1) 순위/배점이 없는
+ * 대신 "무작위 추첨"이 아니라 "선착순"(먼저 신청한 사람이 그냥 배정받음) 방식이고
+ * (2) "신혼부부/예비신혼부부/한부모가족" 중 하나여야 한다는, 표지 문구만 봐서는
+ * 드러나지 않는 이 상품 고유의 핵심 자격이 본문에 별도로 있다(위 parseSinhonhuimangCategories
+ * 코멘트 참고) — 무순위 공고는 이런 자격 제한이 전혀 없었다.
+ */
+export function parseSinhonhuimangFcfsNotice(pdf: PdfExtraction): { program: HousingProgram; supplyUnits: ApplyhomeSupplyUnit[] } {
+  const warnings: ParseWarnings = [];
+  const text = allText(pdf);
+  const flat = text.replace(/\s+/g, " ");
+
+  const title = extractSinhonhuimangTitle(pdf, warnings) ?? "신혼희망타운(공공분양) 추가 입주자모집공고(선착순, 제목 미확인)";
+
+  // 실측: 본문 곳곳에 "입주자모집공고일(2026.08.14.)"이 괄호 형태로 반복 인용된다
+  // (Ⅱ장 신청자격 문장, Ⅲ장 계약서류 안내 등 4회 이상) — 전부 같은 날짜라 첫
+  // 매치를 신뢰할 수 있다. 표지 배너(위 extractSinhonhuimangTitle 코멘트의 중복
+  // 렌더링 아티팩트)에 있는 "이 주택의 입주자모집공고일은 YYYY.MM.DD.이며"쪽 앵커는
+  // 쓰지 않는다(이 문서는 배너가 아니라 본문에서만 신뢰할 수 있는 날짜를 준다).
+  const dateMatch = text.match(/입주자모집공고일\((\d{4})\.(\d{1,2})\.(\d{1,2})\.\)/);
+  let noticeDate: string | undefined;
+  if (dateMatch) {
+    const [, y, m, d] = dateMatch;
+    noticeDate = `${y}-${m.padStart(2, "0")}-${d.padStart(2, "0")}`;
+  } else {
+    warnings.push("입주자모집공고일을 찾지 못함(앵커: '입주자모집공고일(YYYY.MM.DD.)')");
+  }
+
+  if (!/에\s*한해\s*선착순\s*동호지정이\s*가능/.test(flat)) {
+    warnings.push("'~에 한해 선착순 동호지정이 가능' 문구를 찾지 못함 — 이 공고문이 실제로 선착순 방식인지 재확인 필요");
+  }
+
+  // 실측: "소득 및 자산요건, 거주지역, 신청자의 청약저축 가입여부, 과거당첨사실여부를
+  // 불문" 문장이 표지(1쪽)와 본문(Ⅱ.1 신청자격, 문장 끝 "다만, ~") 두 곳에 글자
+  // 그대로 반복된다 — 줄바꿈 위치만 문서마다 다를 수 있어 공백을 접은 flat에서 찾는다.
+  if (!/소득\s*및\s*자산요건,\s*거주지역,\s*신청자의\s*청약저축\s*가입여부,\s*과거당첨사실여부를\s*불문/.test(flat)) {
+    warnings.push(
+      "'소득 및 자산요건, 거주지역, 청약저축 가입여부, 과거당첨사실여부를 불문' 문구를 찾지 못함 — 소득/자산/거주지역/통장 요건이 실제로 없는지 재확인 필요",
+    );
+  }
+
+  const categories = parseSinhonhuimangCategories(text, warnings);
+  const agency = parseAgency(pdf, warnings);
+  const supplyUnits = parseSinhonhuimangSupplyUnits(pdf, warnings);
+
+  const locationMatch = text.match(/[■❚]\s*공급위치\s*[:：]\s*([^\n]+)/);
+  const supplyLocation = locationMatch?.[1]?.trim();
+  if (!supplyLocation) warnings.push("공급위치를 찾지 못함");
+
+  const ageCustom: RuleCondition = {
+    type: "custom",
+    description: "만 19세 이상 성년자일 것 — 스키마에 나이 하한 조건 타입이 없어 custom으로 표현",
+  };
+
+  const buildTrack = (
+    id: string,
+    label: SinhonhuimangCategoryKey,
+    householdNote: string,
+  ): HousingProgram["eligibilityTracks"][number] => {
+    const categoryText = categories[label];
+    const conditions: RuleCondition[] = [{ type: "household-status", value: "무주택세대구성원" }, ageCustom];
+    conditions.push(
+      categoryText
+        ? { type: "custom", description: `[${label} 자격기준, 원문 인용] ${categoryText}` }
+        : { type: "custom", description: `${label} 자격기준 문단을 원문에서 찾지 못함 — 사람 확인 필요` },
+    );
+    return {
+      id,
+      label,
+      rank: 1,
+      conditions,
+      note:
+        `${householdNote} 거주지역·소득·자산·청약저축 가입여부·과거당첨사실여부는 불문(원문 확인됨). ` +
+        "순위 개념이 없는 선착순 방식이라 rank=1은 placeholder — 실제로는 자격 충족자가 계약창구에 방문한 순서대로 동·호수를 배정받는다.",
+    };
+  };
+
+  const eligibilityTracks = [
+    buildTrack("et-sinhonbubu", "신혼부부", "무주택세대구성원 정의는 일반적인 정의(가~마목)를 그대로 따름."),
+    buildTrack(
+      "et-yebi-sinhonbubu",
+      "예비신혼부부",
+      "무주택 판정 대상이 '혼인으로 구성될 세대'(입주 시 등재될 세대원 전원, 원문 확인)로 확장되는 특례가 있음 — household-status 값 자체는 재사용하되 판정 대상 정의가 다르다는 점에 유의.",
+    ),
+    buildTrack("et-hanbumo-gajok", "한부모가족", "무주택세대구성원 정의는 일반적인 정의(가~마목)를 그대로 따름."),
+  ];
+
+  const program: HousingProgram = {
+    id: "applyhome-apt-sinhonhuimang-fcfs-unknown",
+    agency: agency ?? "미확인 — 이 문서의 사업주체 표 구조를 자동으로 인식하지 못함(원문 확인 필요)",
+    title,
+    noticeDate: noticeDate ?? "unknown",
+    supplyType: "신혼희망타운(공공분양) 선착순",
+    rankingModel: { kind: "first-come-first-served" },
+    incomeThresholds: [],
+    assetThresholds: [],
+    eligibilityTracks,
+    scoreRubrics: [],
+    tieBreakers: [
+      {
+        type: "custom",
+        description: "동시 접수 시 계약 창구 방문 순서(선착순)로 결정 — 스키마에 '도착 순서'라는 TieBreaker 종류가 없어 custom으로 표현",
+      },
+    ],
+    verifiedBy: "rule-parsed",
+    parseWarnings: warnings,
+    sourceNote:
+      `공급위치: ${supplyLocation ?? "미확인"}. 표본 1건(울산다운2 A-9블록, LH)만 확인 — 다른 LH 신혼희망타운 선착순(잔여세대) ` +
+      "공고문에도 이 구조가 그대로인지는 미검증. 문의처는 원문 1쪽 '구분/연락처' 표 기준 052-711-0014(LH울산사업본부 " +
+      "보상판매팀)로 확인되며, 공용 extractContactPhones()는 신혼희망타운 전용 모기지 관련 은행/기관 전화번호(우리은행 등)도 " +
+      "☎ 표시 때문에 같이 잡을 수 있어 실제 문의처인지 사람이 확인해야 함.",
+  };
+
+  return { program, supplyUnits };
 }
 
 // ── "정식 공고" — 공통 유의사항에서 특별공급 그룹별 자격요건 추출 ──────
@@ -774,13 +1122,24 @@ function parseAgency(pdf: PdfExtraction, warnings: ParseWarnings): string | unde
       // 열이 있다고 가정하면 이 표를 놓친다 — 대신 "사업주체로 시작하는 셀"과
       // "시공사인 셀"이 같은 행에 있는지로 헤더 행을 찾는다(4건 모두 이 두 열은
       // 항상 같은 행에 존재).
+      // 실측 일반화(울산다운2 신혼희망타운, LH, 2026-09-10): 이 문서(공공주택,
+      // LH)는 헤더 셀이 "시공사"가 아니라 "시공업체(사업자등록번호)"다 — 민영주택
+      // 4건은 전부 "시공사"였는데 LH 공공주택 표는 다른 용어를 쓴다는 뜻. 정확일치
+      // 대신 "시공(사|업체)" 접두 매칭으로 완화해서 두 표현 다 잡는다(기존 "시공사"
+      // 정확매치는 이 완화된 패턴의 부분집합이라 기존 문서 인식에는 영향 없음).
       const headerRowIdx = table.findIndex(
-        (row) => row.some((c) => c && /^사업주체/.test(normCell(c))) && row.some((c) => c && normCell(c) === "시공사"),
+        (row) =>
+          row.some((c) => c && /^사업주체/.test(normCell(c))) && row.some((c) => c && /^시공(사|업체)/.test(normCell(c))),
       );
       if (headerRowIdx < 0) continue;
       const headerRow = table[headerRowIdx];
       const agencyColIdx = headerRow.findIndex((c) => c && /^사업주체/.test(normCell(c)));
       if (agencyColIdx < 0) continue;
+      // 실측(울산다운2 신혼희망타운, LH): "상호"/"법인등록번호" 행 구분 없이 한
+      // 셀에 "한국토지주택공사 부산울산지역본부\n(605-82-11744)"처럼 상호와
+      // 사업자등록번호가 줄바꿈으로 함께 들어있다 — 첫 줄만 취하면 상호만 깔끔하게
+      // 남는다(줄바꿈이 없는 기존 문서에서는 이 split이 아무 효과가 없어 안전함).
+      const firstLine = (s: string) => s.split("\n")[0]?.trim() ?? "";
       // 우선 "상호"라고 명시된 행을 찾되(브라운스톤·천안), 실측(의왕역 SK VIEW
       // 무순위): 이 표의 왼쪽 라벨 열("상호"/"법인등록번호"/"주소")이 pdfplumber
       // 표 추출 시 통째로 None이 되어 라벨 자체가 없는 경우가 있다 — 이때는
@@ -790,11 +1149,11 @@ function parseAgency(pdf: PdfExtraction, warnings: ParseWarnings): string | unde
       const explicitRow = table.find((r, i) => i > headerRowIdx && normCell(r[0]) === "상호");
       if (explicitRow) {
         const value = explicitRow[agencyColIdx]?.trim();
-        if (value) return value;
+        if (value) return firstLine(value);
       }
       for (let i = headerRowIdx + 1; i < table.length; i++) {
         const cell = table[i][agencyColIdx]?.trim();
-        if (cell && !/^[\d\s-]+$/.test(cell)) return cell;
+        if (cell && !/^[\d\s-]+$/.test(cell)) return firstLine(cell);
       }
     }
   }
@@ -990,12 +1349,16 @@ export function parseApplyhomeApt(pdf: PdfExtraction): ParsedApplyhomeApt {
     const { program, supplyUnits } = parseFullNotice(pdf);
     return { subtype, program, supplyUnits, contactPhones, warnings: program.parseWarnings ?? [] };
   }
+  if (subtype === "sinhonhuimang-fcfs-notice") {
+    const { program, supplyUnits } = parseSinhonhuimangFcfsNotice(pdf);
+    return { subtype, program, supplyUnits, contactPhones, warnings: program.parseWarnings ?? [] };
+  }
 
   return {
     subtype: "unknown",
     program: null,
     supplyUnits: [],
     contactPhones,
-    warnings: ["청약홈 APT '정식 공고' 또는 '무순위(사후) 공고' 서식으로 인식되지 않음 — Tier C(메타데이터만)로 처리해야 함"],
+    warnings: ["청약홈 APT '정식 공고'/'무순위(사후) 공고'/'신혼희망타운 선착순 공고' 서식으로 인식되지 않음 — Tier C(메타데이터만)로 처리해야 함"],
   };
 }

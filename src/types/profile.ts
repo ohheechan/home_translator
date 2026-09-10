@@ -118,6 +118,15 @@ export interface ScoringDetail {
   birthDate?: string;
   /** 서울특별시 최종 전입일. YYYY-MM-DD. si-residency(연속거주기간) 산출용. */
   seoulLastMoveInDate?: string;
+  /**
+   * 실측 추가(mod04, 강원횡성 통합공공임대주택 29~30쪽): "해당 지역(횡성군)
+   * 연속 거주기간" 배점 항목은 서울이 아닌 임의의 시·군·자치구 거주기간을 묻는다
+   * (regional-residency-years 메트릭은 mod02에서 타입만 추가되고 계산 로직은
+   * "미구현" 상태였음 — scoring.ts 참고). seoulLastMoveInDate와 별도 필드로
+   * 분리한 이유도 동일: 공고문마다 "해당 지역"이 달라 하나로 겹쳐 쓰면 오해의
+   * 소지가 있다.
+   */
+  regionLastMoveInDate?: string;
   homelessPeriodBasis?: HomelessPeriodBasis;
   /** 부양가족수(태아 포함, 신청자 본인 제외) — BaseProfile.householdSize와는
    *  다른 개념이라 별도 필드로 분리했다(세대원 수 vs 배점용 부양가족 수). */

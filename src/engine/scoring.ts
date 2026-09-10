@@ -37,6 +37,15 @@ export interface RubricScoreResult {
 
 export interface ScoringContext {
   asOfDate?: string; // 기본값 program.noticeDate
+  /**
+   * 실측 추가(mod04, 강원횡성 통합공공임대주택): SH는 우선공급·일반공급(일반)이
+   * 배점표를 공유해서 appliesWhen만으로(household-status 등, 프로필 필드) 배점표를
+   * 골랐지만, 이 문서는 우선공급엔 배점표가 있고 일반공급엔 아예 없다(신생아
+   * 우선추첨+잔여추첨, 배점 없음) — "지금 어느 공급방식을 보고 있는지"가
+   * 프로필만으로는 알 수 없는 정보라 eligibility.ts의 EvaluationContext.
+   * desiredSupplyMethod와 같은 이름·같은 역할로 여기에도 추가했다.
+   */
+  desiredSupplyMethod?: string;
 }
 
 type MetricValue =
@@ -51,7 +60,7 @@ export function computeScore(
   ctx: ScoringContext = {},
 ): RubricScoreResult | { status: "no-rubric"; note: string } {
   const asOfDate = ctx.asOfDate ?? program.noticeDate;
-  const rubric = pickApplicableRubric(program, profile, asOfDate);
+  const rubric = pickApplicableRubric(program, profile, asOfDate, ctx.desiredSupplyMethod);
   if (!rubric) {
     return { status: "no-rubric", note: "적용할 배점표를 찾지 못했습니다." };
   }
@@ -76,8 +85,8 @@ export function computeScore(
  * 데이터 배열 순서에 의존하지 않도록 일부러 이렇게 짰다(sh-jangi-jeonse-51.ts의
  * sr-general.appliesWhen 코멘트 참고).
  */
-function pickApplicableRubric(program: HousingProgram, profile: UserProfile, asOfDate: string): ScoreRubric | undefined {
-  const ctx: ResolvedContext = { asOfDate };
+function pickApplicableRubric(program: HousingProgram, profile: UserProfile, asOfDate: string, desiredSupplyMethod?: string): ScoreRubric | undefined {
+  const ctx: ResolvedContext = { asOfDate, desiredSupplyMethod };
   const specific = program.scoreRubrics.filter((r) => r.appliesWhen.length > 0);
   const matched = specific.find((r) => r.appliesWhen.every((c) => evaluateCondition(c, profile, ctx).status === "pass"));
   if (matched) return matched;
@@ -167,7 +176,13 @@ function computeMetricValue(metric: ScoreMetric, profile: UserProfile, asOfDate:
       return { kind: "unknown", note: "영유아 자녀수 계산 로직이 아직 구현되지 않았습니다(mod02 알려진 갭)." };
 
     case "regional-residency-years":
-      return { kind: "unknown", note: "해당 시·도 거주기간 계산 로직이 아직 구현되지 않았습니다(mod02 알려진 갭)." };
+      // 실측 구현(mod04, 강원횡성 통합공공임대주택 29~30쪽): mod02에서는 타입만
+      // 추가되고 미구현 상태였다. profile.ts에 추가된 regionLastMoveInDate로
+      // seoul-residency-years와 동일한 방식(전입일~기준일 연수)으로 계산한다.
+      // "해당 지역"이 어디인지는 공고문마다 다르므로(이 문서는 횡성군) ScoreItem.
+      // criterion 문구로만 구분하고 프로필 필드는 공용으로 하나만 둔다.
+      if (!detail?.regionLastMoveInDate) return { kind: "unknown", note: "해당 지역 최종 전입일 미입력" };
+      return { kind: "numeric", value: yearsBetween(detail.regionLastMoveInDate, asOfDate) };
 
     case "savings-installments":
       if (base.installments == null) return { kind: "unknown", note: "청약통장 납입횟수 미입력" };

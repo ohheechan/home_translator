@@ -161,6 +161,15 @@ export function evaluateCondition(condition: RuleCondition, profile: UserProfile
       return { condition, status: "unknown", note: "순위는 조건이 아니라 트랙 판정 결과로 정해집니다." };
     case "dual-income":
       return { condition, status: base.dualIncome === condition.value ? "pass" : "fail" };
+    case "household-size": {
+      // 실측 추가(mod04): base.householdSize는 온보딩 필수 입력이라(profile.ts)
+      // SH의 newborn-children-count 조건과 달리 여기서는 "unknown"이 나올 일이
+      // 없다 — 항상 pass/fail로 확정된다.
+      const n = base.householdSize;
+      if (condition.min != null && n < condition.min) return { condition, status: "fail" };
+      if (condition.max != null && n > condition.max) return { condition, status: "fail" };
+      return { condition, status: "pass" };
+    }
     case "residency":
       return evaluateResidency(condition, profile, ctx);
     case "savings-account":
@@ -273,6 +282,25 @@ function allConditionsPass(conditions: RuleCondition[], profile: UserProfile, ct
   return conditions.every((c) => evaluateCondition(c, profile, ctx).status === "pass");
 }
 
+/**
+ * appliesWhen 안에 특정 타입의 조건이 있으면 그 조건이 profile과 맞는 후보만 남기고
+ * (없으면 그대로 통과) 후보 풀을 좁힌다. 한 단계라도 전부 걸러지면(0개가 되면) 이번
+ * 축은 무시하고 이전 풀을 그대로 반환한다 — "이 축에 대한 정보가 없거나 안 맞으면
+ * 완전히 걸러버리지 않고 다음 축(또는 최종 fallback)에 판단을 맡긴다"는 뜻.
+ */
+function narrowCandidates<T extends { appliesWhen: RuleCondition[] }, K extends RuleCondition["type"]>(
+  pool: T[],
+  type: K,
+  matches: (cond: Extract<RuleCondition, { type: K }>) => boolean,
+): T[] {
+  const filtered = pool.filter((c) => {
+    const cond = c.appliesWhen.find((w): w is Extract<RuleCondition, { type: K }> => w.type === type);
+    if (!cond) return true;
+    return matches(cond);
+  });
+  return filtered.length > 0 ? filtered : pool;
+}
+
 function pickApplicableIncomeThreshold(
   program: HousingProgram,
   track: EligibilityTrack,
@@ -283,13 +311,18 @@ function pickApplicableIncomeThreshold(
     .filter((t): t is IncomeThresholdTable => !!t);
   if (candidates.length === 0) return undefined;
   if (candidates.length === 1) return candidates[0];
-  // 후보가 여럿이면(실측: 맞벌이 여부로 갈리는 경우) dual-income 조건으로 좁힌다.
-  const matched = candidates.filter((c) => {
-    const dualCond = c.appliesWhen.find((w): w is Extract<RuleCondition, { type: "dual-income" }> => w.type === "dual-income");
-    if (!dualCond) return true;
-    return dualCond.value === profile.base.dualIncome;
+  // 후보가 여럿이면 좁힌다: 맞벌이 여부(SH·청약홈 APT 실측) → 세대원수(mod04
+  // 실측, 강원횡성 통합공공임대주택 — 세대원수별로 아예 다른 기준표를 쓰는
+  // 첫 사례). 두 축 다 appliesWhen에 없으면 원래 후보 목록이 그대로 남아
+  // candidates[0]로 떨어진다(기존 SH/APT 동작과 동일).
+  let pool = narrowCandidates(candidates, "dual-income", (c) => c.value === profile.base.dualIncome);
+  pool = narrowCandidates(pool, "household-size", (c) => {
+    const n = profile.base.householdSize;
+    if (c.min != null && n < c.min) return false;
+    if (c.max != null && n > c.max) return false;
+    return true;
   });
-  return matched[0] ?? candidates[0];
+  return pool[0] ?? candidates[0];
 }
 
 function pickApplicableAdjustment(

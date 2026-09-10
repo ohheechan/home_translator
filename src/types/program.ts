@@ -37,6 +37,17 @@ export type RuleCondition =
   | { type: "supply-method"; value: string } // 예: "공사건설형" | "매입형" | "우선공급"
   | { type: "applicant-rank"; value: number }
   | { type: "dual-income"; value: boolean }
+  /**
+   * 실측 추가(mod04, 강원횡성 통합공공임대주택): 이 문서는 소득기준 % 자체가
+   * "1인가구 120%, 2인가구 110%, 3인이상가구 100%"처럼 세대원수 구간별로 아예
+   * 다른 기준표를 쓴다(SH·청약홈 APT는 세대원수를 소득기준표 조회 시 자동으로
+   * 쓰긴 하지만 — MedianIncomeTable.byPercent가 가구원수별 금액을 이미 담고
+   * 있음 — "적용할 percentOfMedianIncome 자체"가 세대원수에 따라 달라지는
+   * 경우는 처음이라 이 조건이 필요했다). IncomeThresholdTable.appliesWhen에서
+   * 후보 표를 좁히는 용도로만 쓴다 — eligibility.ts의
+   * pickApplicableIncomeThreshold가 dual-income과 같은 방식으로 narrowing한다.
+   */
+  | { type: "household-size"; min?: number; max?: number }
   | { type: "residency"; region: string; minYears?: number }
   | {
       type: "savings-account";
@@ -166,7 +177,17 @@ export type RankingModel =
    * 추첨으로 무순위(사후) 당첨자 선정"). 기존 세 종류 중 어디에도 억지로 끼워
    * 맞추면 "순위가 있다"는 잘못된 인상을 주므로 별도 kind를 추가했다.
    */
-  | { kind: "lottery" };
+  | { kind: "lottery" }
+  /**
+   * 실측 추가(mod02, 울산다운2 A-9블록 신혼희망타운 추가 입주자모집공고, LH):
+   * "무작위 추첨"이 아니라 "선착순 동호지정" — 자격 충족자가 계약 창구에 방문한
+   * 순서대로(먼저 온 사람부터) 동·호수를 지정받고, 잔여세대가 소진되면 마감된다.
+   * "lottery"(추첨, 도착 순서와 무관하게 무작위 선정)와는 선정 메커니즘 자체가
+   * 다르다 — 추첨이면 늦게 신청해도 당첨 확률이 같지만, 선착순은 먼저 신청한
+   * 사람이 그냥 배정받는다. 기존 kind를 재해석해 쓰면 사용자에게 "추첨이니 운에
+   * 달렸다"는 잘못된 인상을 줄 위험이 있어 별도 kind로 분리했다(표본 1건).
+   */
+  | { kind: "first-come-first-served" };
 
 /**
  * 알게 된 것(Step 1에서 발견, Step 5에서 부분 해결):
