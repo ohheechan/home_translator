@@ -1,0 +1,1949 @@
+From 524970f7b11326979bd558f917ebc8e80640d2f9 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 10 Sep 2026 08:59:22 +0000
+Subject: [PATCH] =?UTF-8?q?LH=20=EC=8B=A0=ED=98=BC=ED=9D=AC=EB=A7=9D?=
+ =?UTF-8?q?=ED=83=80=EC=9A=B4(=EC=84=A0=EC=B0=A9=EC=88=9C)=20=EC=84=9C?=
+ =?UTF-8?q?=EB=B8=8C=ED=83=80=EC=9E=85=20=EC=B6=94=EA=B0=80=20+=20?=
+ =?UTF-8?q?=ED=86=B5=ED=95=A9=EA=B3=B5=EA=B3=B5=EC=9E=84=EB=8C=80=EC=A3=BC?=
+ =?UTF-8?q?=ED=83=9D=20=EB=B6=80=EB=B6=84=20=EA=B5=AC=ED=98=84?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- src/parser/applyhome-apt.ts: 울산다운2 A-9블록 신혼희망타운 추가공고(선착순
+  동호지정) 서브타입 신규 지원. "무순위=추첨"과 메커니즘이 달라 RankingModel에
+  first-come-first-served를 새로 추가(기존 lottery 재해석 안 함). 표지 제목이
+  글자당 15~17회 중복 렌더링되는 PDF 아티팩트 복원 로직 포함. 기존 5개 표본
+  재검증 결과 회귀 없음.
+- src/parser/applyhome-public-rental.ts(신규): 강원횡성 통합공공임대주택 공고문
+  기반 — 분양이 아닌 임대 상품 최초 지원. 자격판정+소득/자산판정+배점계산(부양
+  가족수·거주기간·미성년자녀수·청약통장납입횟수, 최대12점)까지 구현. 배점 자체는
+  기존 ScoreRubric(단순 합산제)로 표현 가능했으나, 배점 이후의 다단계 선정절차
+  (2세미만 우선추첨→배점→추첨, 소득구간별 법정비율)와 소득연계형 임대료(35~90%)는
+  스키마 밖이라 미구현 — mod04에 근거 기록.
+- docs/mod02-applyhome-apt-format.md, docs/mod04-public-rental-housing-format.md:
+  이번 조사·구현 근거와 갭을 mod01~03과 같은 형식으로 기록.
+- 스키마 확장(최소 확장 원칙): RuleCondition에 household-size, RankingModel에
+  first-come-first-served 추가. 기존 SH·청약홈 APT 파서 동작에 회귀 없음 확인.
+- classify.ts/위저드 UI 연동은 계속 범위 밖(추후 별도 작업).
+
+Co-Authored-By: Claude Sonnet 5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01EVb9JeRCus9pf5MBpW1cEv
+---
+ docs/mod02-applyhome-apt-format.md         | 223 ++++++-
+ docs/mod04-public-rental-housing-format.md | 191 ++++++
+ src/engine/eligibility.ts                  |  45 +-
+ src/engine/present.ts                      |   1 +
+ src/engine/scoring.ts                      |  23 +-
+ src/parser/applyhome-apt.ts                | 373 ++++++++++-
+ src/parser/applyhome-public-rental.ts      | 730 +++++++++++++++++++++
+ src/scripts/parse-test-public-rental.ts    |  45 ++
+ src/types/profile.ts                       |   9 +
+ src/types/program.ts                       |  23 +-
+ 10 files changed, 1637 insertions(+), 26 deletions(-)
+ create mode 100644 docs/mod04-public-rental-housing-format.md
+ create mode 100644 src/parser/applyhome-public-rental.ts
+ create mode 100644 src/scripts/parse-test-public-rental.ts
+
+diff --git a/docs/mod02-applyhome-apt-format.md b/docs/mod02-applyhome-apt-format.md
+index b12bde9..43c8e2a 100644
+--- a/docs/mod02-applyhome-apt-format.md
++++ b/docs/mod02-applyhome-apt-format.md
+@@ -1,4 +1,4 @@
+-# MOD-02: 청약홈 APT(민영주택 일반분양) 공고문 서식 조사 및 Tier A 파서 (2026-09-07, 2차 갱신)
++# MOD-02: 청약홈 APT(민영주택 일반분양) 공고문 서식 조사 및 Tier A 파서 (2026-09-10, 3차 갱신)
+ 
+ ## 배경과 한계
+ 
+@@ -36,6 +36,24 @@ MOD-01(`mod01-document-handling-tiers.md`)에서 정한 3단계 중, 지금까
+ 완전히 달라(Ⅰ~Ⅶ 로마숫자 체계 vs 이 문서의 1/2/3/4-1~4-6/5 아라비아 숫자 체계)
+ 별도 문서 `docs/mod03-public-sale-housing-format.md`로 분리했다.
+ 
++**3차 조사(이 갱신, 2026-09-10) — 예외적으로 LH 공공분양 1건을 이 파일에 추가한 이유**:
++6. **울산다운2 A-9블록 신혼희망타운(공공분양) 추가 입주자모집공고**(시행: 한국토지주택공사
++   부산울산지역본부, LH 청약플러스(apply.lh.or.kr) 게시) — "선착순 동호지정" 방식의
++   잔여세대 추가공고, 10쪽, 분양가상한제 **적용**(공공주택).
++
++이 문서는 위 문단이 말하는 "청약홈 APT 민영주택"이 아니다 — 발행 주체(LH)·근거 법령
++(「공공주택 특별법」)·표지 구조(로마숫자 대분류, mod03과 유사) 전부 mod03(공공분양주택/
++국민주택) 쪽에 더 가깝다. 그럼에도 이 파일(`applyhome-apt.ts`)에 넣은 이유는 순전히
++**실질적 복잡도가 mod03이 아니라 서브타입 1(무순위 공고)과 같은 급**이기 때문이다 —
++소득기준표·자산기준표·순위/배점표가 전혀 없고(mod03이 구현을 포기한 이유였던 "순차제 +
++3단계 물량배분" 같은 복잡한 순위 로직 자체가 이 문서엔 없음), 자격요건도 문장 몇 개로
++끝난다. mod03의 넓은 스코프(9종 특별공급, 순차제)를 새로 열기엔 과하고, 서브타입 1의
++`parseMusuniNotice`류 패턴을 거의 그대로 재사용할 수 있어 여기 추가했다. **이건 "LH
++신혼희망타운 전체" 또는 "공공분양주택 선착순 공고 전체"를 이 문서 스코프로 편입한다는
++뜻이 아니다** — 표본이 1건뿐이고, 다른 LH 상품(행복주택 등)이나 다른 지역본부 공고문도
++이 구조(선착순 + 신혼희망타운 3종 자격군)를 그대로 쓰는지는 전혀 검증되지 않았다.
++아래 "서브타입 3" 절에 표본 1건의 한계를 명시했다.
++
+ ## 파이프라인
+ 
+ SH와 동일: `scripts-py/pdf_to_text.py`(pdfplumber, LLM 없음) → `src/parser/applyhome-apt.ts`
+@@ -45,12 +63,24 @@ SH와 동일: `scripts-py/pdf_to_text.py`(pdfplumber, LLM 없음) → `src/parse
+ 
+ ## 서브타입 판별
+ 
+-`detectApplyhomeSubtype()`이 표지 제목 줄에 "무순위"가 있으면 `musuni-notice`, 본문에
+-"4-1 기관추천 특별공급"과 "가점항목"이 모두 있으면 `full-notice`, 둘 다 아니면 `unknown`
+-(호출부가 Tier C로 처리해야 함)으로 판정한다. **2차 검증(천안 아이파크 시티 3단지·더샵
+-여주역더퍼스트·의왕역 SK VIEW 무순위 3건)에서도 이 판별 로직이 정확히 동작함을
+-확인했다** — 다만 판별 신호가 여전히 문자열 매칭 몇 개뿐이라 또 다른 표현을 쓰는
+-시행사가 나오면 오판별할 수 있다는 점은 그대로 알려진 갭으로 남긴다.
++`detectApplyhomeSubtype()`이 표지 제목 줄에 "무순위"가 있으면 `musuni-notice`, 본문
++전체에 "신혼희망타운"과 "~에 한해 선착순 동호지정이 가능"이 함께 있으면
++`sinhonhuimang-fcfs-notice`, 본문에 "4-1 기관추천 특별공급"과 "가점항목"이 모두 있으면
++`full-notice`, 셋 다 아니면 `unknown`(호출부가 Tier C로 처리해야 함)으로 판정한다.
++**2차 검증(천안 아이파크 시티 3단지·더샵 여주역더퍼스트·의왕역 SK VIEW 무순위 3건)에서도
++이 판별 로직이 정확히 동작함을 확인했다** — 다만 판별 신호가 여전히 문자열 매칭 몇
++개뿐이라 또 다른 표현을 쓰는 시행사가 나오면 오판별할 수 있다는 점은 그대로 알려진
++갭으로 남긴다.
++
++**3차 검증(울산다운2 신혼희망타운, 2026-09-10)에서 새로 확인**: 이 문서는 표지 제목
++줄 자체를 titleLine 방식으로 못 찾는다(아래 서브타입 3 절 참고 — 표지 배너가 글자
++중복 렌더링 아티팩트로 깨져서, 기존 titleLine 탐지가 본문의 엉뚱한 문장을 잘못
++집어온다). 그래서 `sinhonhuimang-fcfs-notice` 판별은 일부러 titleLine이 아니라
++`allText(pdf)` 전체에서 두 앵커 문구를 찾는 방식으로 짰다 — 표지 아티팩트에 의존하지
++않아 더 견고하지만, 그만큼 "신혼희망타운"과 "선착순 동호지정"이라는 두 문구가 우연히
++같이 등장하는 다른 문서(예: 신혼희망타운이 아닌 다른 LH 상품의 선착순 공고)를 오탐할
++가능성은 열려 있다 — 표본 1건이라 이 조합이 신혼희망타운에만 쓰이는 문구인지 확신할
++근거가 아직 없다.
+ 
+ ---
+ 
+@@ -239,6 +269,144 @@ warnings)하고, `EligibilityTrack` 1개(`residency` + `household-status:무주
+    않았다. 실무적으로 순위 판정에서 예치금액 조건은 거의 항상 통장 요건과 같이
+    붙어다니므로 향후 필요성이 높다.
+ 
++---
++
++## 서브타입 3: 신혼희망타운 선착순(추가) 공고 — LH, 표본 1건(2026-09-10)
++
++울산다운2 A-9블록 신혼희망타운(공공분양) 추가 입주자모집공고(LH 부산울산지역본부, 10쪽)
++기준. **표본이 이 문서 1건뿐**이라 아래 "확인됨"은 전부 이 문서 하나에서 직접 읽은
++사실이고, "이게 신혼희망타운 전체(또는 LH 선착순 공고 전체)의 공통 서식인지, 이 공고문
++하나만의 사례인지는 이번 조사로는 전혀 판단할 수 없다** — SH·정식공고처럼 여러 회차/
++시행사를 교차검증하기 전까지는 아래 구조가 그대로 유지된다고 가정하면 안 된다.
++
++### 표지 문구만 보면 놓치는 핵심 발견: "불문" 문구는 이 상품의 자격요건 전부가 아니다
++
++원문 1쪽에 이렇게 적혀 있다: "금회 공급하는 주택은 입주자모집공고일 현재 국내에
++거주하는 만 19세 이상 성년자인 무주택세대구성원에 한해 **선착순 동호지정**이 가능하며,
++**소득 및 자산요건, 거주지역, 신청자의 청약저축 가입여부, 과거당첨사실여부를
++불문**합니다." — 이 문장만 보면 "무주택세대구성원이기만 하면 사실상 누구나 신청
++가능한, 무순위(사후) 공고보다도 더 단순한 유형"처럼 보인다. **실측 결과 이건 틀렸다.**
++
++본문 "Ⅱ 신청자격, 무주택세대구성원 및 주택소유여부 판정 기준 → 1. 신청자격"(6~7쪽)에
++이 상품(신혼희망타운) 고유의 핵심 자격이 별도로 있다: 무주택세대구성원인 것과
++별개로, 아래 ①~③ 중 하나에 반드시 해당해야 한다(원문 그대로 인용).
++
++> ① 신혼부부 : 혼인 중인 신혼부부로서 혼인기간이 7년 이내(2019.08.14.~2026.08.14.)
++> 또는 6세 이하의 자녀(만7세 미만으로 태아 포함)를 둔 무주택세대구성원
++>
++> ② 예비신혼부부 : 혼인을 준비 중인 예비신혼부부로서 입주지정기간 내 입주 시까지
++> 혼인사실을 증명할 수 있으며, 혼인으로 구성할 세대원 전원이 무주택인 자
++>
++> ③ 한부모가족 : 6세 이하(만7세 미만을 말함)의 자녀(태아를 포함)를 둔
++> 한부모가족(「한부모가족지원법」 제4조에 따른 한부모가족을 의미)의 부 또는 모로서
++> 무주택세대구성원
++
++즉 표지의 "불문" 문구는 "소득·자산·거주지역·청약저축·과거당첨사실 이 다섯 가지는
++안 본다"는 뜻일 뿐이고, "혼인 중이거나 혼인 예정이거나 한부모가족이어야 한다"는
++이 상품(신혼희망타운)의 정체성 그 자체인 자격은 전혀 완화되지 않는다. 작업 지시
++단계에서 "무순위 공고와 요건 수준이 거의 동일하게 단순하다"고 가정했던 것은 이
++지점에서 **틀렸다** — 무순위(사후) 공고는 이런 혼인/자녀 자격 제한이 전혀 없었다.
++파서(`parseSinhonhuimangCategories`)는 이 세 문단을 원문 그대로 인용해 `custom`
++조건으로 담는다(혼인기간·자녀 나이 같은 세부조건을 계산할 프로필 필드가 아직 없어
++구조화하지 않음 — 추측성 구조화보다 원문 인용이 안전하다고 판단).
++
++### 서브타입 판단: "선착순"과 "추첨(무순위)"은 다른 RankingModel로 분리
++
++원문은 "선착순 동호지정"이라고 명시하며(1쪽 부제, "■ 선착순 동호지정 계약 안내"),
++"무작위 추첨"이라는 표현은 문서 전체에 단 한 번도 나오지 않는다 — 실제 계약 절차도
++"평일 월~목 10~16시 방문 접수 → 계약금 입금 → 계약 체결"(8쪽) 순으로, 무순위(사후)
++공고의 "온라인 신청 → 전산 무작위 추첨 → 당첨자 발표"와 메커니즘 자체가 다르다.
++**"선착순"은 순위·배점뿐 아니라 "무작위성" 자체가 없다 — 늦게 신청해도 당첨 확률이
++같은 추첨과 달리, 선착순은 먼저 온 사람이 그냥 배정받고 잔여세대가 소진되면 그걸로
++끝이다.** 기존 `RankingModel.lottery`를 재사용하면 사용자에게 "추첨이니 운에
++달렸다"는 잘못된 인상을 줄 위험이 있어, mod02/SH의 "새 값 추가, 기존 값 무변경"
++원칙대로 `RankingModel`에 `{ kind: "first-come-first-served" }`를 새로 추가했다
++(`program.ts`). 동시 접수 시 최종 우선순위(누가 먼저인지)는 계약 창구 방문 순서로
++정해지는데, 이건 `TieBreaker`의 기존 종류(부양자녀수/전산추첨) 어디에도 안 맞아
++`{ type: "custom", description: "..." }`로 남겼다.
++
++### 파서(`parseSinhonhuimangFcfsNotice`) 구현 메모
++
++- **제목 복원**: 이 문서 표지의 제목 배너(1쪽 최상단)는 pdfplumber 추출 시 글자마다
++  15~17회 연속 중복 추출된다(볼드 효과를 내려고 PDF가 같은 글자 획을 여러 번 겹쳐
++  그리는 방식으로 추정 — 표제 줄은 배수 17, 부제 줄은 배수 15로 줄마다 배수가
++  다름). 공백은 중복되지 않는다. 단순히 "3회 이상 연속되면 1개로 접기"는
++  틀린다는 것도 실측으로 확인했다 — "공공분양"의 "공공"은 원문에 실제로 2번
++  연속인데 렌더링 중복까지 겹쳐 34회(17×2) 연속으로 나오고, 무조건 1개로 접으면
++  "공분양"이 되어 원문이 손상된다. 그래서 `collapseRepeatedGlyphs()`는 같은 문자의
++  연속 반복(run-length)을 전부 세어 그중 최솟값을 "이 줄의 렌더링 배수"로 보고, 각
++  run을 그 배수로 나눈 몫만큼만 복원한다(정상 문장은 반복 run이 없어 그대로
++  통과함). 이 아티팩트 때문에 `detectApplyhomeSubtype`/`parseMusuniNotice`가 쓰는
++  "titleLine = 첫 번째로 '입주자모집공고'를 포함하는 줄" 방식도 이 문서에서는
++  표지가 아니라 본문의 엉뚱한 문장을 잘못 집어온다 — 그래서 이 서브타입은 표지
++  근처 줄들을 직접 훑어 "접었을 때 원래 길이의 1/3 이하로 줄고 '입주자모집공고'가
++  나오는 줄"만 후보로 본다.
++- **공급대상 표**: 기존 두 표(정식공고의 "주택관리번호/약식표기/총공급세대수",
++  무순위의 "모델/약식표기/잔여세대수")와 열 구성이 전혀 달라(실측: "블록/주택형/
++  타입/발코니유형/세대당 주택면적(4열)/공유대지면적/공급세대수(합계·기계약·
++  금회공급 3열)/최고층수/1층세대수/입주지정기간") 전용 함수
++  (`parseSinhonhuimangSupplyUnits`)로 새로 짰다. "금회공급"(합계에서 기계약을 뺀,
++  이번에 실제 공급하는 잔여세대) 열이 무순위의 "잔여세대수"와 같은 개념이다.
++  검증: 개별 주택형별 금회공급 합(183+136+43+0+0+0=362)이 표의 "합계" 행 금회공급
++  (362)과 정확히 일치했다 — 55AH/55BH(벽두께만 다른 구조변형)는 세대수 자체가
++  따로 없는 행이라 건너뛰고, 59T1/T2/T3는 이번 회차 배정이 0세대("-")라 정상
++  포함했다.
++- **사업주체**: 기존 `parseAgency()`를 재사용하되 두 곳을 일반화했다 — (1) 헤더
++  셀이 "시공사"가 아니라 "시공업체(사업자등록번호)"라 정확일치 대신
++  `/^시공(사|업체)/` 접두 매칭으로 완화(기존 "시공사" 정확매치를 포함하는
++  상위집합이라 기존 4건 인식에 영향 없음, 회귀 테스트로 확인), (2) 상호와
++  사업자등록번호가 "한국토지주택공사 부산울산지역본부\n(605-82-11744)"처럼 한
++  셀에 줄바꿈으로 같이 들어있어 첫 줄만 취하도록 수정(줄바꿈이 없는 기존
++  문서에는 영향 없음). 결과: "한국토지주택공사 부산울산지역본부"로 정확히 추출.
++- **공고일**: "이 주택의 입주자모집공고일은 2026.08.14.(금)이며"(1쪽, 위 제목
++  아티팩트와 같은 배너 근처 문장이라 신뢰도가 낮음) 대신, 본문에 4회 이상 반복
++  인용되는 "입주자모집공고일(2026.08.14.)" 괄호 표기를 앵커로 썼다 — 표지
++  아티팩트에 의존하지 않아 더 안전하다.
++- **소득·자산·통장**: 전부 없음(원문 "불문" 확인) — `incomeThresholds`/
++  `assetThresholds`는 빈 배열, `savings-account` 조건 자체를 트랙에 넣지 않았다.
++
++### 검증 완료 + 확인됨
++
++- 공급규모: A-9블록 신혼희망타운 공공분양 835세대 중 금회 잔여 362세대(전용면적
++  55㎡·59㎡, 6개 주택형), 표의 합계 행과 개별 행 합이 정확히 일치.
++- 사업주체: 한국토지주택공사 부산울산지역본부(사업자등록번호 605-82-11744),
++  시공업체 ㈜시티건설 외.
++- 공고일 2026.08.14., 계약 개시 2026.08.18.(화), 계약장소 LH울산사업본부(울산광역시
++  중구), 문의처 052-711-0014(원문 1쪽 "구분/연락처" 표로 확인) — 다만 공용
++  `extractContactPhones()`는 신혼희망타운 전용 모기지 상품(수익공유형 모기지) 안내에
++  나오는 다른 은행/기관 전화번호(우리은행 구영지점 052-211-8100, HUG 콜센터
++  1566-9009)도 "☎" 표시 때문에 같이 잡는다 — 이 서브타입 특유의 갭은 아니고
++  extractContactPhones() 자체가 원래 여러 ☎ 문맥을 다 신뢰하는 범용 함수라서 생기는
++  것이라 이번엔 고치지 않고 sourceNote로만 명시했다.
++- "신혼희망타운 전용 주택담보 장기대출상품(수익공유형 모기지)" 등 금융 특약은
++  자격판정과 무관한 계약조건임을 원문(1~4쪽)으로 확인 — "의무가입 대상: 주택
++  공급가격이 총자산가액을 초과하는 주택의 입주자 (금회 신혼희망타운 청약자는
++  의무가입 대상이 아닙니다)"라고 명시돼 있어, 신청 자격 자체에는 영향이 없다.
++  스키마에 반영하지 않았다.
++
++### 알려진 갭(항상 parseWarnings로 표시됨 — 이번 문서는 우연히 0건)
++
++1. **①~③ 자격기준의 세부조건(혼인기간 7년, 자녀 나이 6세 이하 등)을 계산할 수
++   없다.** `custom` 조건에 원문을 그대로 인용해뒀을 뿐, 혼인일자·자녀 출생일 같은
++   프로필 필드가 없어 엔진이 실제로 "이 신청자가 신혼부부 요건을 만족하는지"를
++   계산하지 못한다. SH의 출생자녀 가산(`newborn-children-count`)과 비슷한 축이라
++   향후 재사용을 시도해볼 만하지만, 이번엔 표본 1건이라 스키마를 새로 설계하기엔
++   근거가 부족하다고 판단해 손대지 않았다.
++2. **예비신혼부부의 "혼인으로 구성될 세대" 특례**: household-status 조건은
++   재사용했지만(`무주택세대구성원`), 실제 판정 대상이 신청자의 현재 세대가 아니라
++   "입주 시 등재될 예정 세대원"이라는 특례가 있다(원문 확인) — 이 차이를 note로만
++   남기고 별도 조건 타입은 만들지 않았다(표본 1건으로 새 타입을 만들기엔 이름/
++   구조를 확신하기 어려움).
++3. **`EligibilityTrack.rank`**: 순위 개념 자체가 없는 선착순 방식이라 mod02
++   서브타입 1·2와 마찬가지로 `rank: 1`을 placeholder로 채웠다(알려진 스키마 갭,
++   위 mod02 "알려진 갭" 4번과 동일한 종류).
++4. **분양가상한제 적용 여부**: 이번 5건(1·2차 조사)은 전부 분양가상한제 미적용
++   이었는데, 이 문서는 **적용**(4쪽 "본 주택은 분양가상한제 적용주택") 사례다.
++   그런데도 자격요건에 별다른 차이가 안 보였다 — 다만 이건 "신혼희망타운"이라는
++   상품 자체가 애초에 분양가상한제 대상 공공주택으로 설계돼 있어서일 수 있고,
++   일반 청약홈 APT 정식공고에서 분양가상한제 여부가 자격요건에 어떤 영향을
++   주는지는 여전히 미확인(mod02 1차 문서의 "다음 단계 제안 1번"이 아직 유효함).
++
+ ## 스키마 확장 (`src/types/program.ts`, 최소 확장)
+ 
+ SH 파서에 영향 없이(기존 유니온 멤버는 그대로 두고) 아래만 추가했다:
+@@ -252,6 +420,18 @@ SH 파서에 영향 없이(기존 유니온 멤버는 그대로 두고) 아래
+ - `ScoreMetric`에 `"infant-children-count"`(영유아 자녀수, 다자녀가구 배점표용 — 갭
+   4번이라 지금은 실제로 안 쓰이지만 스키마만 먼저 넣어둠)와 `"regional-residency-years"`
+   (해당 시·도 거주기간, SH 전용 `seoul-residency-years`와 구분) 추가.
++- **(3차, 2026-09-10)** `RankingModel`에 `{kind:"first-come-first-served"}` 추가 —
++  위 서브타입 3 절 참고. `lottery`(무작위 추첨)와 선정 메커니즘 자체가 달라(도착
++  순서가 결과를 결정하는지 여부) 기존 `lottery`를 재해석하지 않고 새 kind로
++  분리했다. `RankingModel`은 현재 엔진 어디에서도 switch로 소비되지 않는 순수
++  설명용 필드라(`grep`으로 확인) 이 추가는 컴파일에 아무 영향이 없다 — SH/mod02
++  1·2차와 달리 이번엔 `eligibility.ts`/`scoring.ts` 연쇄 수정이 필요 없었다.
++  이 서브타입의 나머지 자격조건(①~③ 자격기준, 예비신혼부부 특례)은 전부
++  `custom` 조건으로만 남겨(위 "알려진 갭" 1·2번) 새 `RuleCondition`/`ScoreMetric`
++  타입을 추가하지 않았다 — 표본 1건으로 새 스키마 타입의 이름·구조를 확정하기엔
++  근거가 부족하다고 판단했기 때문이다(반대로 `first-come-first-served`는 이름과
++  의미가 이 문서 하나만으로도 명확해서 추가했다 — "구조가 애매하면 custom, 개념
++  자체가 명확하면 타입 추가"라는 기존 원칙을 그대로 따름).
+ 
+ **연쇄 수정**: 위 확장 때문에 `src/engine/scoring.ts`(ScoreMetric switch)와
+ `src/engine/eligibility.ts`(household-status switch)가 컴파일 에러 또는 조용한 오판정
+@@ -261,7 +441,7 @@ SH 파서에 영향 없이(기존 유니온 멤버는 그대로 두고) 아래
+ (이건 완전히 구현함 — household-status "무주택세대주"와 달리 개월수 비교는 단순 계산이라
+ 미룰 이유가 없었음). **`classify.ts`는 이번 작업 지시대로 건드리지 않았다** — 즉
+ `analyze-pdf.ts`/`classify.ts`에 이 새 파서를 연결하는 작업은 아직 안 됨(별도 통합
+-작업 필요).
++작업 필요, 3차 서브타입도 마찬가지).
+ 
+ ## 검증
+ 
+@@ -270,14 +450,28 @@ SH 파서에 영향 없이(기존 유니온 멤버는 그대로 두고) 아래
+ 무순위 3개 샘플을 추가로 돌려 원문과 대조(위 절들에 실측 근거 기록), 버그 수정 후
+ 5개 샘플 전부 재실행해 회귀가 없는지 확인. `npx tsc --noEmit --strict` 통과 확인.
+ 
++3차(2026-09-10): 울산다운2 신혼희망타운 샘플 1건을 새로 돌려 원문과 대조(위 서브타입
++3 절), 그리고 기존 5개 샘플(브라운스톤·천안·여주·대방역·의왕역)을 전부 재실행해
++`parseAgency()` 일반화(시공업체 헤더 매칭 완화, 다줄 셀 첫 줄만 취하기)가 기존 결과를
++전혀 바꾸지 않았음을 확인했다(추출된 agency/제목/공급대상 값이 2차 문서에 기록된 값과
++정확히 동일) — 총 6개 샘플 회귀 없음. `npx tsc --noEmit --strict`: 이 작업이 건드린
++파일(`program.ts`, `applyhome-apt.ts`)은 에러 없이 통과했다. 다만 같은 저장소에서 동시에
++진행 중이던 별도 작업(mod04, `src/parser/applyhome-public-rental.ts` — 아직 커밋되지
++않은 작업 중인 파일)에 미사용 변수 경고(TS6133) 1건이 있어 전체 `tsc` 실행 결과에는
++그 1건이 함께 뜬다 — 이 문서의 작업 범위와 무관하고 원인 파일도 이번에 손대지 않았다.
++
+ ## 다음 단계 제안
+ 
+ 1. ~~다른 시행사 공고문 2~3건을 더 확보해서 섹션 번호 체계와 가점제 배점표 값이
+    정말 공통인지 재확인~~ — **이번에 완료**(3건 교차검증). 다음 단계로는 오히려
+-   "분양가상한제 적용 단지"(이번 5건 모두 미적용) 1건을 확보해 청약통장 예치금액
++   "분양가상한제 적용 단지"(1·2차 5건 모두 미적용) 1건을 확보해 청약통장 예치금액
+    요건이나 거주의무기간 관련 조건이 달라지는지 확인하는 게 더 가치 있어 보인다.
++   (참고: 3차에서 확보한 신혼희망타운 문서는 분양가상한제 **적용** 사례이지만
++   서브타입 자체가 완전히 달라 이 항목의 답이 되지는 않는다 — 위 서브타입 3의
++   갭 4번 참고.)
+ 2. `classify.ts`에 이 파서를 연결(Tier A/B/C 분류 로직 확장) — 이번에도 작업 범위
+-   밖으로 명시적으로 제외됨.
++   밖으로 명시적으로 제외됨. 서브타입이 3개로 늘어난 지금 시점에 한 번에 정리하는
++   게 나을 수 있다.
+ 3. 다자녀가구 100점 배점표, 신혼부부/생애최초/신생아 다단계 소득기준을 다룰 수 있게
+    스키마를 확장할지 결정(갭 1, 2) — 이번 검증으로 두 갭 모두 "브라운스톤만의 특이
+    사례가 아니라 이 유형 전체의 공통 구조"임이 확인됐으므로 우선순위를 올릴 만하다.
+@@ -288,3 +482,12 @@ SH 파서에 영향 없이(기존 유니온 멤버는 그대로 두고) 아래
+    문구인지도 표본이 더 쌓이면 재확인할 가치가 있다.
+ 5. 공공분양주택(국민주택) — `docs/mod03-public-sale-housing-format.md` 참고. 이번
+    범위에서는 조사만 하고 파서 구현은 보류했다.
++6. **(3차 신규) 신혼희망타운 선착순 공고문을 최소 2~3건 더 확보**(다른 지역본부·
++   다른 블록·가능하면 "추가공고"가 아니라 "최초공고"도) — 표본 1건으로 판단한
++   아래 항목들을 특히 재확인해야 한다: (a) 이 문서의 "①~③ 자격기준" 문구·앵커가
++   신혼희망타운 공통 표준인지, (b) "신혼희망타운 + 선착순 동호지정" 조합이 다른
++   LH 상품과 오탐 없이 구분되는지, (c) 표지 제목 배너의 "글자 중복 렌더링" 현상이
++   이 PDF 하나만의 우연(예: 특정 인쇄소/PDF 생성기 버전 문제)인지 아니면 LH 공고문
++   전반의 특징인지 — 후자라면 `collapseRepeatedGlyphs` 류 로직을 다른 LH 문서
++   파서에서도 재사용할 가치가 커진다. (d) 사업주체 표의 "사업주체(사업자등록번호)"
++   한 셀에 상호+등록번호가 같이 들어가는 표 구조가 LH 공고문의 일반적인 패턴인지.
+diff --git a/docs/mod04-public-rental-housing-format.md b/docs/mod04-public-rental-housing-format.md
+new file mode 100644
+index 0000000..8b56ba1
+--- /dev/null
++++ b/docs/mod04-public-rental-housing-format.md
+@@ -0,0 +1,191 @@
++# MOD-04: 공공임대주택(LH 통합공공임대) 공고문 서식 조사 및 부분 구현 (2026-09-10)
++
++## 결론 먼저
++
++**이번 라운드에서는 "자격 판정 + 소득/자산 판정 + 배점 계산(부양가족수·거주기간·
++미성년자녀수·청약통장 납입횟수, 최대 12점)"까지 부분 구현한다.** 표본 1건("강원횡성
++통합공공임대주택 입주자모집공고", LH, 50쪽)을 원문 전체(9~28쪽 입주자격 상세 포함)를
++읽고 판단한 결과, mod03(공공분양주택)과 달리 이 문서는 **순위 결정 방식의 핵심부가
++기존 `ScoreRubric`(가점 합산제) 그대로 표현 가능**했다 — mod03이 "순차제+3단계
++물량배분"이라는 스키마 밖 로직 때문에 전면 보류했던 것과 근본적으로 다른 지점이다.
++다만 "당첨권에 드는지"(다단계 선정절차·소득연계형 임대료)는 여전히 계산하지 않는다
++— 이건 아래 5절에서 자세히 설명한다.
++
++**표본 1건 한계**: 이 문서 하나만으로 확인한 것은 "이 문서의 구조"다. LH가 시행하는
++다른 임대상품(국민임대·영구임대·행복주택)이나 다른 회차의 통합공공임대주택 공고문에도
++같은 앵커·표 구조가 통하는지는 검증되지 않았다. `detectIntegratedPublicRentalNotice`가
++"통합공공임대주택" 문구와 "가구원수별 기준 중위소득" 문구 둘 다 확인되지 않으면 즉시
++Tier C로 넘겨야 한다.
++
++## 조사 대상
++
++강원횡성 통합공공임대주택 입주자모집공고(LH 강원지역본부, 2026.08.28. 공고, 60호,
++전용 26~46㎡, 50쪽). 「공공주택 특별법」 적용, 분양전환되지 않는 순수 임대주택.
++
++## 1. "분양"과 근본적으로 다른 점 — 배경에서 이미 확인된 것, 원문으로 재확인
++
++- "통합공공임대주택은 최대 거주기간(30년) 제한이 있는 공공임대주택이며, 분양전환되지
++  않습니다."(2쪽) — 확인됨. 소유권 취득이 아니라 "임차인 지위"를 얻는 것이라
++  `HousingProgram` 스키마가 원래 전제하는 "당첨=계약체결=소유권 이전 절차 시작"이라는
++  암묵적 그림과 다르다. 다만 스키마 자체(`RuleCondition`/`EligibilityTrack`/
++  `ScoreRubric`)는 "소유권 이전"을 직접 언급하지 않으므로 이 차이가 스키마 표현력에
++  실질적 영향을 주지는 않았다.
++- 임대료가 "가구원수별 기준 중위소득 대비 입주세대 월평균소득의 비율에 따라 시세 대비
++  임대료율을 차등 적용(35~90%)"(4쪽) — 확인됨. **이건 "당첨 가능한가"가 아니라
++  "당첨되면 얼마 내는가"라는 별개의 질문**이며, 아래 6절에서 설명하듯 이번 라운드
++  스키마의 범위 밖으로 남겼다.
++
++## 2. 입주자격 구분 — 실측 11종(우선공급) + 일반공급 4종 + 주거약자 1종 = 16개 트랙
++
++배경에서 "우선공급 8종"으로 추정했으나 원문(3쪽 배정호수 표, 16~19쪽 세부 신청자격)을
++직접 읽은 결과 **우선공급은 11종**이었다: 철거민등/국가유공자등/장기복무제대군인/
++북한이탈주민등/다자녀가구등/**장애인**/비주택거주자등/급여수급자등/청년/신혼부부등/
++고령자. ("장애인"이 배경 요약에서 빠져 있었는데 3쪽 배정호수 표에 독립 열로 존재함을
++확인.) 일반공급은 청년/고령자/일반(그 외 모든 계층)/신혼부부·한부모가족 4개 소그룹으로
++세분화되며(20~21쪽), 신혼부부·한부모가족 안에서도 "6세 이하 자녀를 둔 한부모가족"과
++"그 외(신혼부부·예비신혼부부 등)"가 소득기준 구조가 달라 별도로 다뤘다. 주거약자용
++주택까지 합쳐 총 16개 `EligibilityTrack`을 만들었다.
++
++각 우선공급 유형의 세부 법령 근거(㉮㉯㉰… 형태, 예: 철거민등만 7개 하위 사유)는
++분량이 매우 많고 관계기관 추천·소명서류 요건이 얽혀 있어(16~19쪽) `RuleCondition`으로
++분해하지 않고 `custom` 조건에 카테고리 단위 요약 + 원문 페이지만 남겼다 — SH 파서가
++"미해당자"류 표현을 만났을 때 택한 방식과 같은 원칙("확신 없는 자동 추론보다 사람
++확인").
++
++## 3. 소득·자산 기준 — 스키마가 예상보다 잘 맞았지만 새 조건 타입 하나가 필요했다
++
++**확인됨(15·20·22쪽)**: 소득기준 % 자체가 **세대원수 구간(1인/2인/3인 이상)별로
++다른 기준표**를 쓴다(우선공급: 120%/110%/100%, 일반공급 그 외: 170%/160%/150%
++등). SH·청약홈 APT는 세대원수를 `MedianIncomeTable.byPercent` 조회 시에만
++쓰고(가구원수별 금액이 이미 표 안에 있음) "적용할 percentOfMedianIncome 자체"가
++세대원수에 따라 달라지는 경우는 이번이 처음이었다. 그래서 `RuleCondition`에
++`household-size`(min/max) 타입을 새로 추가했다(program.ts) — SH의
++`newborn-children-count`와 같은 패턴(범위 조건)이라 스키마 설계상 위화감이 없다.
++
++일반공급 신혼부부는 여기에 **맞벌이 +30%p**가 추가로 얹힌다(20쪽, 실측: 2인가구
++기준 160%→190%, 3인가구 150%→180%, 4인 이상 150%→180% — 세대원수와 무관하게 항상
++정확히 +30%p). 결국 이 문서의 소득기준은 세대원수(항상 확정값) × 출산자녀수(선택
++입력) × 맞벌이(항상 확정값, 신혼부부만) 세 축이 동시에 존재하는데, **세대원수·
++맞벌이는 둘 다 `BaseProfile`의 필수 입력 필드라 "unknown"이 나올 일이 없고**, 출산
++자녀수만 기존 SH 패턴(가산, 선택 입력, 없으면 그냥 baseline 적용)대로 처리하면 된다는
++걸 원문 표(15·20·22쪽 각각 clean하게 pdfplumber 추출됨, 실측 확인)를 보고 확인했다.
++
++**엔진 확장(`eligibility.ts`)**: `pickApplicableIncomeThreshold`가 기존에는
++맞벌이(dual-income) 하나만으로 후보를 좁혔는데, 세대원수 축도 같은 방식으로 좁히게
++일반화했다(`narrowCandidates` 헬퍼로 추출). 두 축 다 appliesWhen에 없으면 원래
++후보 목록이 그대로 남아 SH·청약홈 APT의 기존 동작과 완전히 같은 결과가 나온다 —
++회귀 없음을 로직으로 보장했고, 실제로 SH 49·50차 재실행 결과 warnings·트랙 값이
++이전과 동일함을 확인했다.
++
++**자산기준(12쪽)은 우선공급·일반공급·주거약자용 공통 1개**(총자산 345,000,000원 +
++자동차 45,420,000원, 출산자녀 1인 +10%p/2인 이상 +20%p를 원 단위로 환산해 이미
++제시 — SH의 `ThresholdAdjustment` 패턴 그대로 재사용, 스키마 변경 없음). 다만 표
++자체는 pdfplumber `extract_tables()`가 헤더만 잡고 값 셀을 전부 `None`으로 놓쳐서(실측
++확인, SH 51차 ⑤-2 항목 누락과 같은 유형의 표 경계 인식 실패) 본문 텍스트 정규식으로
++파싱했다.
++
++## 4. 배점표 — mod03과 가장 크게 갈리는 지점: 진짜 "가점 합산제"였다
++
++민영주택 일반공급의 84점 가점제, SH의 순위+배점 혼합과 달리, 이 문서는 가점제·
++순차제라는 말 자체가 안 나오지만(mod03의 공공분양주택과 유사) **실제 작동 방식은
++"항목별 0~3점 배점 → 단순 합산"** 이었다(29~30쪽, 실측). mod03이 우려했던 "저축총액
++비교 체인" 같은 순차 정렬 방식이 아니라, SH·민영주택과 동일 계열의 가점 합산표다.
++
++- **우선공급(29쪽) 5항목**: 해당세대 월평균소득(출산자녀수별 구간 상이)/부양가족수/
++  해당지역 연속거주기간/미성년자녀수/청약통장 납입회차, 각 0~3점 + 재계약 감점
++  (-5/-3). 이 중 **4항목은 기존 `ScoreMetric`으로 그대로 계산 가능**했다
++  (`dependents-count`/`regional-residency-years`/`minor-children-count`/
++  `savings-installments` — 마지막 것 빼고 전부 이미 SH·mod02에서 검증된 메트릭).
++  단, `regional-residency-years`는 mod02에서 타입만 추가되고 계산 로직이
++  "미구현"(항상 unknown 반환) 상태였다 — 이번에 실제로 구현했다(`scoring.ts`,
++  `ScoringDetail.regionLastMoveInDate` 필드 신규 추가, SH의
++  `seoulLastMoveInDate`와 같은 계산 방식). 기존에 이 메트릭을 쓰는 문서가 없었으므로
++  이 구현은 순수 추가이고 회귀 위험이 없다.
++- **소득% 항목(1개)은 의도적으로 제외했다.** 이 항목은 배점 구간 자체가 출산자녀수
++  (0/1/2명 이상)에 따라 3벌로 나뉘는 이중조건표라(예: 출산 0명은 "50%이하=3점",
++  출산 2명 이상은 "70%이하=3점") 기존 `ScoreTier`(단일 변수 `minValue`)로 표현이
++  안 되고, 계산하려면 `scoring.ts`가 `MedianIncomeTable`까지 받도록 시그니처를
++  바꿔야 하는(위저드 UI 등 기존 호출부에 영향을 줄 수 있는) 더 큰 엔진 확장이
++  필요했다. 이번 라운드는 "위저드 UI는 건드리지 않는다"는 제약도 있어 이 항목만
++  제외하고 rubric의 `note`에 "이 배점표 합계는 4항목(최대 12점)까지만 계산하며
++  원문 만점(소득 포함 시 15점)과 다르다"를 명시했다.
++- **주거약자용(30쪽) 4항목**: 부양가족수/거주기간/장애정도(범주형)/사회취약계층
++  (범주형, 3점 단일). SH는 이런 범주형 항목(사회취약계층·장애인)을 "자동 추출 대상에서
++  의도적으로 제외"했지만(mod01), 이 문서는 범주 값("장애정도심함"/"장애정도심하지
++  않음"/"생계급여수급자"/"의료급여수급자"/"차상위계층")이 `UserProfile.SpecialCategory`
++  enum에 **이미 정확히 존재하는 값과 1:1로 일치**해서 — SH 때처럼 매핑을 새로
++  발명해야 하는 상황이 아니라서 — `matchesAnyOf` + `special-category-match`
++  메트릭(둘 다 기존 스키마)으로 구현했다. SH와 다른 결론을 내린 이유를 명확히 남긴다.
++
++## 5. 여전히 구현하지 않은 것 — "당첨권 여부"와 "임대료"
++
++1. **다단계 선정절차**(29~30쪽 원문): 우선공급은 "①2세 미만 자녀 있는 신청자 →
++   ②배점 합계 → ③추첨" 순으로 뽑고, 장애인은 5단계(①장애심함+2세미만자녀 →
++   ②장애심함 → ③2세미만자녀 → ④배점 → ⑤추첨)로 더 세분화된다. 일반공급은
++   "신생아 우선추첨(2세미만자녀, 5% 물량) → 잔여 추첨(소득구간별 법정비율 준수)".
++   이건 SH 때부터 "범위 밖"으로 명시된 영역과 같은 종류다 — `ScoreRubric`은 "내
++   배점 합계"까지만 내고, "그래서 당첨권에 드는지"는 경쟁자 분포·잔여세대 데이터가
++   있어야 하는 배정 시뮬레이터의 일이다(program.ts `RankingModel` 코멘트 참고).
++   `tieBreakers`에 서술형(`custom`)으로만 남기고 계산하지 않는다. mod03의
++   "순차제+물량배분" 갭과 계열은 같지만, **이 문서는 그 갭이 순위 산정의 '전부'가
++   아니라 '배점 이후 단계'에만 있다는 점이 다르다** — 그래서 "배점까지는 정확히
++   계산되는" 부분 구현이 가능했다.
++2. **소득연계형 임대료(35~90%)** — "당첨되면 얼마 내는가"는 `HousingProgram`
++   스키마에 대응 필드가 전혀 없다(`RentScheduleTable`류의 새 타입이 필요, 이번엔
++   신설하지 않음). "당첨 가능한가"와는 독립적인 질문이라 이번 라운드 범위 밖으로
++   명확히 분리했다.
++3. **청약통장(주택청약종합저축) 가입 자체는 이 문서에서 신청 자격 게이트가 아니다.**
++   실측: 문서 전체에서 "청약통장 가입"이 자격요건으로 요구되는 문장이 없고,
++   "주택청약종합저축 납입횟수"는 오직 **배점 항목**(0~3점)으로만 쓰인다(29쪽) —
++   SH·청약홈 APT의 `savings-account` 조건(가입 자체가 신청 게이트)과 근본적으로
++   다르다. 그래서 이번 파서는 `EligibilityTrack.conditions`에 `savings-account`
++   조건을 전혀 넣지 않았다(빠뜨린 게 아니라 원문에 없어서 안 넣은 것).
++4. 우선공급 11종 각각의 세부 소득·자산 예외조항(예: 철거민등 ㉮㉯㉰ 일부는 소득·
++   자산요건 자체가 면제)은 카테고리 단위로만 표현하고 개별 사유별 예외까지는
++   반영하지 않았다.
++5. 9인 이상 가구의 기준 중위소득 확장값은 100% 열에만 명시돼 있어(4쪽 각주)
++   `MedianIncomeTable.extraPerPersonAbove6`(6인 기준 가정, 전 % 열 공통 증분을
++   전제)로 정확히 표현할 수 없어 채우지 않았다 — 9인 이상 가구는 unknown으로 남는다.
++
++## 6. 구현 현황 요약 (`src/parser/applyhome-public-rental.ts`)
++
++파이프라인은 SH·청약홈 APT와 동일(사람 손으로 만든 pdfplumber JSON → 섹션/표 헤더
++앵커 → `HousingProgram`). 강원횡성 1건으로 실행 검증 완료:
++
++- ✅ 메타데이터(제목/공고일/주택관리번호/사업주체), 가구원수별 기준 중위소득표(13개
++  %구간×8개 가구원수, 4쪽), 자산기준표(공통 1개+출산자녀 가산 2단계, 12쪽),
++  소득기준표(우선공급 3개 + 일반공급 그 외 3개 + 신혼부부(맞벌이×/○) 6개 +
++  한부모가족 2개 + 주거약자 3개 = 17개), 배점표 2벌(우선공급 4항목+감점,
++  주거약자 4항목+감점) — 전부 원문 수치와 교차검증 완료(예: 3인 이상 가구
++  100%+출산1명 110%+출산2명이상 120%, 4쪽 기준중위소득 100%/200% 행의 8개
++  가구원수 값 전부 일치).
++- ✅ 입주자격 구분 16개 트랙(우선공급 11 + 일반공급 4 + 주거약자 1), 각각
++  household-status 조건 + custom(카테고리 요약) + 소득/자산기준표 참조.
++- ⚠️ 항상 `parseWarnings`에 남는 알려진 갭: 9인 이상 가구 확장값(위 5-5항).
++- 스키마 확장(SH/mod02/mod03과 같은 "최소 확장, 기존 값 무변경" 원칙):
++  - `RuleCondition`에 `household-size`(min/max) 추가.
++  - `ScoringDetail`에 `regionLastMoveInDate` 추가.
++  - `eligibility.ts`: `household-size` 조건 판정 케이스 추가,
++    `pickApplicableIncomeThreshold`를 세대원수 축까지 narrowing하도록 일반화
++    (`narrowCandidates` 헬퍼로 리팩터링, dual-income 전용 로직을 대체 — 동작은
++    기존과 동일하게 유지되도록 fallback 순서를 그대로 보존).
++  - `scoring.ts`: `regional-residency-years` 메트릭 계산 구현(기존엔 항상
++    unknown을 반환하는 스텁이었음 — 순수 추가라 회귀 없음).
++  - `present.ts`: `CONDITION_LABELS`에 `household-size` 라벨 추가(타입 완전성
++    유지 목적, `Record<RuleCondition["type"], string>`이 새 variant를 요구해서
++    수정 — 표시 문구만 추가한 것으로 로직 변경 없음).
++
++## 7. 다음 라운드에 필요한 것
++
++1. 같은 "통합공공임대주택" 서식의 다른 회차/단지 공고문을 최소 1~2건 더 확보해
++   앵커·표 구조가 이번 문서만의 우연인지 확인 필요(민영주택 파서가 1건 → 2건째에서
++   여러 하드코딩이 깨진 전례 참고).
++2. LH의 다른 임대상품(국민임대·영구임대·행복주택)도 같은 구조인지, 아니면 또 다른
++   변형인지 확인 — 이번 파서(`detectIntegratedPublicRentalNotice`)는 "통합공공임대"
++   전용으로 좁혀뒀다.
++3. `RankingModel`/`tieBreakers`가 "배점 이후 다단계 물량배분"을 표현하지 못하는 갭은
++   mod03에서도 동일하게 지적됐다 — 공공분양·공공임대 표본이 더 쌓이면 이 갭을 위한
++   전용 타입(예: 물량배분 단계 목록 + 각 단계의 진입조건) 설계를 검토할 만하다.
++4. 소득연계형 임대료 계산(`RentScheduleTable`류)을 실제로 구현할지는 사용자 가치
++   대비 스키마 확장 비용을 다음 라운드에서 별도로 판단해야 한다 — "당첨 가능성"과는
++   독립된 기능이라 이번엔 조사만 하고 넘겼다.
+diff --git a/src/engine/eligibility.ts b/src/engine/eligibility.ts
+index ff92b4f..a5124cf 100644
+--- a/src/engine/eligibility.ts
++++ b/src/engine/eligibility.ts
+@@ -161,6 +161,15 @@ export function evaluateCondition(condition: RuleCondition, profile: UserProfile
+       return { condition, status: "unknown", note: "순위는 조건이 아니라 트랙 판정 결과로 정해집니다." };
+     case "dual-income":
+       return { condition, status: base.dualIncome === condition.value ? "pass" : "fail" };
++    case "household-size": {
++      // 실측 추가(mod04): base.householdSize는 온보딩 필수 입력이라(profile.ts)
++      // SH의 newborn-children-count 조건과 달리 여기서는 "unknown"이 나올 일이
++      // 없다 — 항상 pass/fail로 확정된다.
++      const n = base.householdSize;
++      if (condition.min != null && n < condition.min) return { condition, status: "fail" };
++      if (condition.max != null && n > condition.max) return { condition, status: "fail" };
++      return { condition, status: "pass" };
++    }
+     case "residency":
+       return evaluateResidency(condition, profile, ctx);
+     case "savings-account":
+@@ -273,6 +282,25 @@ function allConditionsPass(conditions: RuleCondition[], profile: UserProfile, ct
+   return conditions.every((c) => evaluateCondition(c, profile, ctx).status === "pass");
+ }
+ 
++/**
++ * appliesWhen 안에 특정 타입의 조건이 있으면 그 조건이 profile과 맞는 후보만 남기고
++ * (없으면 그대로 통과) 후보 풀을 좁힌다. 한 단계라도 전부 걸러지면(0개가 되면) 이번
++ * 축은 무시하고 이전 풀을 그대로 반환한다 — "이 축에 대한 정보가 없거나 안 맞으면
++ * 완전히 걸러버리지 않고 다음 축(또는 최종 fallback)에 판단을 맡긴다"는 뜻.
++ */
++function narrowCandidates<T extends { appliesWhen: RuleCondition[] }, K extends RuleCondition["type"]>(
++  pool: T[],
++  type: K,
++  matches: (cond: Extract<RuleCondition, { type: K }>) => boolean,
++): T[] {
++  const filtered = pool.filter((c) => {
++    const cond = c.appliesWhen.find((w): w is Extract<RuleCondition, { type: K }> => w.type === type);
++    if (!cond) return true;
++    return matches(cond);
++  });
++  return filtered.length > 0 ? filtered : pool;
++}
++
+ function pickApplicableIncomeThreshold(
+   program: HousingProgram,
+   track: EligibilityTrack,
+@@ -283,13 +311,18 @@ function pickApplicableIncomeThreshold(
+     .filter((t): t is IncomeThresholdTable => !!t);
+   if (candidates.length === 0) return undefined;
+   if (candidates.length === 1) return candidates[0];
+-  // 후보가 여럿이면(실측: 맞벌이 여부로 갈리는 경우) dual-income 조건으로 좁힌다.
+-  const matched = candidates.filter((c) => {
+-    const dualCond = c.appliesWhen.find((w): w is Extract<RuleCondition, { type: "dual-income" }> => w.type === "dual-income");
+-    if (!dualCond) return true;
+-    return dualCond.value === profile.base.dualIncome;
++  // 후보가 여럿이면 좁힌다: 맞벌이 여부(SH·청약홈 APT 실측) → 세대원수(mod04
++  // 실측, 강원횡성 통합공공임대주택 — 세대원수별로 아예 다른 기준표를 쓰는
++  // 첫 사례). 두 축 다 appliesWhen에 없으면 원래 후보 목록이 그대로 남아
++  // candidates[0]로 떨어진다(기존 SH/APT 동작과 동일).
++  let pool = narrowCandidates(candidates, "dual-income", (c) => c.value === profile.base.dualIncome);
++  pool = narrowCandidates(pool, "household-size", (c) => {
++    const n = profile.base.householdSize;
++    if (c.min != null && n < c.min) return false;
++    if (c.max != null && n > c.max) return false;
++    return true;
+   });
+-  return matched[0] ?? candidates[0];
++  return pool[0] ?? candidates[0];
+ }
+ 
+ function pickApplicableAdjustment(
+diff --git a/src/engine/present.ts b/src/engine/present.ts
+index 3d10098..105ed31 100644
+--- a/src/engine/present.ts
++++ b/src/engine/present.ts
+@@ -54,6 +54,7 @@ const CONDITION_LABELS: Record<RuleCondition["type"], string> = {
+   "supply-method": "공급방식",
+   "applicant-rank": "순위",
+   "dual-income": "맞벌이 여부",
++  "household-size": "세대원수 요건",
+   residency: "거주지역 요건",
+   "savings-account": "청약통장 요건",
+   "household-status": "무주택·주거약자 요건",
+diff --git a/src/engine/scoring.ts b/src/engine/scoring.ts
+index db71d76..bea4691 100644
+--- a/src/engine/scoring.ts
++++ b/src/engine/scoring.ts
+@@ -37,6 +37,15 @@ export interface RubricScoreResult {
+ 
+ export interface ScoringContext {
+   asOfDate?: string; // 기본값 program.noticeDate
++  /**
++   * 실측 추가(mod04, 강원횡성 통합공공임대주택): SH는 우선공급·일반공급(일반)이
++   * 배점표를 공유해서 appliesWhen만으로(household-status 등, 프로필 필드) 배점표를
++   * 골랐지만, 이 문서는 우선공급엔 배점표가 있고 일반공급엔 아예 없다(신생아
++   * 우선추첨+잔여추첨, 배점 없음) — "지금 어느 공급방식을 보고 있는지"가
++   * 프로필만으로는 알 수 없는 정보라 eligibility.ts의 EvaluationContext.
++   * desiredSupplyMethod와 같은 이름·같은 역할로 여기에도 추가했다.
++   */
++  desiredSupplyMethod?: string;
+ }
+ 
+ type MetricValue =
+@@ -51,7 +60,7 @@ export function computeScore(
+   ctx: ScoringContext = {},
+ ): RubricScoreResult | { status: "no-rubric"; note: string } {
+   const asOfDate = ctx.asOfDate ?? program.noticeDate;
+-  const rubric = pickApplicableRubric(program, profile, asOfDate);
++  const rubric = pickApplicableRubric(program, profile, asOfDate, ctx.desiredSupplyMethod);
+   if (!rubric) {
+     return { status: "no-rubric", note: "적용할 배점표를 찾지 못했습니다." };
+   }
+@@ -76,8 +85,8 @@ export function computeScore(
+  * 데이터 배열 순서에 의존하지 않도록 일부러 이렇게 짰다(sh-jangi-jeonse-51.ts의
+  * sr-general.appliesWhen 코멘트 참고).
+  */
+-function pickApplicableRubric(program: HousingProgram, profile: UserProfile, asOfDate: string): ScoreRubric | undefined {
+-  const ctx: ResolvedContext = { asOfDate };
++function pickApplicableRubric(program: HousingProgram, profile: UserProfile, asOfDate: string, desiredSupplyMethod?: string): ScoreRubric | undefined {
++  const ctx: ResolvedContext = { asOfDate, desiredSupplyMethod };
+   const specific = program.scoreRubrics.filter((r) => r.appliesWhen.length > 0);
+   const matched = specific.find((r) => r.appliesWhen.every((c) => evaluateCondition(c, profile, ctx).status === "pass"));
+   if (matched) return matched;
+@@ -167,7 +176,13 @@ function computeMetricValue(metric: ScoreMetric, profile: UserProfile, asOfDate:
+       return { kind: "unknown", note: "영유아 자녀수 계산 로직이 아직 구현되지 않았습니다(mod02 알려진 갭)." };
+ 
+     case "regional-residency-years":
+-      return { kind: "unknown", note: "해당 시·도 거주기간 계산 로직이 아직 구현되지 않았습니다(mod02 알려진 갭)." };
++      // 실측 구현(mod04, 강원횡성 통합공공임대주택 29~30쪽): mod02에서는 타입만
++      // 추가되고 미구현 상태였다. profile.ts에 추가된 regionLastMoveInDate로
++      // seoul-residency-years와 동일한 방식(전입일~기준일 연수)으로 계산한다.
++      // "해당 지역"이 어디인지는 공고문마다 다르므로(이 문서는 횡성군) ScoreItem.
++      // criterion 문구로만 구분하고 프로필 필드는 공용으로 하나만 둔다.
++      if (!detail?.regionLastMoveInDate) return { kind: "unknown", note: "해당 지역 최종 전입일 미입력" };
++      return { kind: "numeric", value: yearsBetween(detail.regionLastMoveInDate, asOfDate) };
+ 
+     case "savings-installments":
+       if (base.installments == null) return { kind: "unknown", note: "청약통장 납입횟수 미입력" };
+diff --git a/src/parser/applyhome-apt.ts b/src/parser/applyhome-apt.ts
+index ebe23d5..28dbf99 100644
+--- a/src/parser/applyhome-apt.ts
++++ b/src/parser/applyhome-apt.ts
+@@ -18,7 +18,7 @@ import { allText, findPage, type PdfExtraction, type ParseWarnings } from "./typ
+ 
+ // ── 서브타입 판별 ────────────────────────────────────────────────
+ 
+-export type ApplyhomeSubtype = "full-notice" | "musuni-notice" | "unknown";
++export type ApplyhomeSubtype = "full-notice" | "musuni-notice" | "sinhonhuimang-fcfs-notice" | "unknown";
+ 
+ /**
+  * "정식 공고"(특별공급+일반공급)인지 "무순위(사후) 공고"(단순 자격만)인지 판별한다.
+@@ -33,6 +33,20 @@ export function detectApplyhomeSubtype(pdf: PdfExtraction): ApplyhomeSubtype {
+   if (titleLine && /무순위/.test(titleLine)) return "musuni-notice";
+ 
+   const text = allText(pdf);
++
++  // 실측(울산다운2 A-9블록 신혼희망타운 추가 입주자모집공고, LH, 2026-09-10): 이
++  // 서브타입은 titleLine 기반 탐지를 못 쓴다 — 표지 제목 배너가 볼드 효과를 위해
++  // 글자를 15~17회씩 겹쳐 그려서 pdfplumber가 "울울울울...산산산산..." 식으로
++  // 중복 추출하는 바람에, 위 titleLine(`/입주자모집공고/` 첫 매치 줄)이 표지가 아니라
++  // 본문의 엉뚱한 문장으로 잡힌다(아래 extractSinhonhuimangTitle 코멘트 참고). 그래서
++  // 표지 대신 본문 전체에서 이 상품의 핵심 앵커 두 개(신혼희망타운 + "~에 한해
++  // 선착순 동호지정이 가능")가 함께 있는지로 판별한다. 표본 1건이라 다른 LH
++  // 상품(행복주택 등)의 선착순 공고도 같은 문구를 쓰는지는 확인되지 않았음 — 그래서
++  // 일부러 "신혼희망타운" 문구까지 같이 요구해 범위를 좁혔다(과잉 일반화 방지).
++  if (/신혼희망타운/.test(text) && /에\s*한해\s*선착순\s*동호지정이\s*가능/.test(text)) {
++    return "sinhonhuimang-fcfs-notice";
++  }
++
+   if (/4-1\s*기관추천\s*특별공급/.test(text) && /가점항목/.test(text)) return "full-notice";
+ 
+   return "unknown";
+@@ -361,6 +375,340 @@ function parseMusuniSupplyUnits(pdf: PdfExtraction, warnings: ParseWarnings): Ap
+   return units;
+ }
+ 
++// ── 신혼희망타운 선착순(추가) 공고 서브타입 ──────────────────────────
++
++/**
++ * 실측(울산다운2 A-9블록 신혼희망타운 추가 입주자모집공고, LH, 2026-09-10): 이
++ * 문서 표지의 제목 배너는 pdfplumber 추출 시 글자마다 15~17회 연속 중복 추출된다
++ * (표제 줄은 "울"이 정확히 17회 연속, 부제 줄은 "선"이 15회 연속 — 줄마다 배수가
++ * 다르다. 볼드 효과를 내려고 PDF가 같은 글자 획을 여러 번 겹쳐 그리는 방식으로
++ * 보인다). 공백은 중복되지 않는다(실측 확인).
++ *
++ * 단순히 "3회 이상 연속되면 1개로 접기"는 틀린다 — 실측: "공공분양"의 "공공"은
++ * 원문에 실제로 2번 연속(정상적인 겹말)인데, 렌더링 중복까지 겹쳐 "공"이 34회
++ * (17×2) 연속으로 나온다. 이걸 무조건 1개로 접으면 "공분양"이 되어 원문이
++ * 손상된다. 대신 같은 문자의 연속 반복 횟수(run-length)를 전부 세어, 그중
++ * "복수(2회 이상)"인 run들의 최솟값을 이 줄의 "렌더링 배수"로 보고(정상적으로
++ * 1번만 나오는 글자는 배수만큼, 원문에서 2번 겹치는 글자는 배수의 2배만큼
++ * 나온다는 원리 — 실측으로 확인된 최솟값이 항상 배수 자체였음), 각 run을 그
++ * 배수로 나눈 몫만큼만 복원한다. 반복 run이 전혀 없는 줄(배수 정보 없음)은
++ * 원문 그대로 돌려줘 정상 문장을 손상시키지 않는다.
++ */
++function collapseRepeatedGlyphs(line: string): string {
++  const runs: { ch: string; count: number }[] = [];
++  for (const ch of line) {
++    const last = runs[runs.length - 1];
++    if (last && last.ch === ch) last.count++;
++    else runs.push({ ch, count: 1 });
++  }
++  const multiCounts = runs.filter((r) => r.count > 1).map((r) => r.count);
++  if (multiCounts.length === 0) return line;
++  const factor = Math.min(...multiCounts);
++  return runs.map((r) => r.ch.repeat(Math.max(1, Math.round(r.count / factor)))).join("");
++}
++
++/**
++ * 위 아티팩트 때문에 detectApplyhomeSubtype/parseMusuniNotice가 쓰는 일반적인
++ * "titleLine = 첫 번째로 '입주자모집공고'를 포함하는 줄" 방식은 이 문서에서
++ * 표지가 아니라 본문의 엉뚱한 문장을 집어온다(그 문장에도 '입주자모집공고일'이
++ * 포함돼 있어서). 대신 "접었을 때 원래 길이의 1/3 이하로 줄고, 접은 결과에
++ * '입주자모집공고'가 포함된 줄"만 표지 제목 후보로 본다. 표지 제목이 부제(예:
++ * "(선착순 동호지정, ...)")까지 포함해 두 줄로 나뉘어 있으면(실측: 이 문서가 그럼)
++ * 바로 다음 줄도 같은 아티팩트를 보이는 경우 이어붙인다.
++ */
++function extractSinhonhuimangTitle(pdf: PdfExtraction, warnings: ParseWarnings): string | undefined {
++  const lines = pdf.pages[0]?.text.split("\n") ?? [];
++  const isCompressedArtifact = (raw: string, collapsed: string) => raw.length > 15 && collapsed.length * 3 < raw.length;
++
++  for (let i = 0; i < lines.length; i++) {
++    const collapsed = collapseRepeatedGlyphs(lines[i]);
++    if (!isCompressedArtifact(lines[i], collapsed) || !/입주자모집공고/.test(collapsed)) continue;
++    let title = collapsed.trim();
++    const next = lines[i + 1];
++    if (next) {
++      const nextCollapsed = collapseRepeatedGlyphs(next);
++      if (isCompressedArtifact(next, nextCollapsed)) title += nextCollapsed.trim();
++    }
++    return title;
++  }
++  warnings.push(
++    "표지 제목 배너를 찾지 못함 — 이 문서는 표지 제목이 글자 중복 렌더링(볼드 효과 추정)으로 추출되어 일반 탐지 로직이 못 찾을 수 있음(원문 1쪽 확인 필요)",
++  );
++  return undefined;
++}
++
++type SinhonhuimangCategoryKey = "신혼부부" | "예비신혼부부" | "한부모가족";
++
++/**
++ * "Ⅱ 신청자격, 무주택세대구성원 및 주택소유여부 판정 기준 → 1. 신청자격" 절의
++ * ①~③ 자격 정의 문단을 원문 그대로(요약·재서술 없이) 추출한다.
++ *
++ * 이번 실측의 핵심 발견: 표지(1쪽)의 "소득 및 자산요건, 거주지역, 신청자의
++ * 청약저축 가입여부, 과거당첨사실여부를 불문합니다"라는 문구만 보면 "제약이
++ * 거의 없다"고 착각하기 쉽지만, 이건 "이 네 가지는 안 본다"는 뜻일 뿐이다.
++ * 실제로는 "혼인 중(7년 이내 또는 6세 이하 자녀)이거나, 혼인 예정(예비신혼부부)
++ * 이거나, 한부모가족이어야 한다"는 이 상품(신혼희망타운) 고유의 핵심 자격이
++ * 본문 Ⅱ장에 별도로 존재하며, 표지 문구는 이 핵심 자격을 전혀 대체하지 않는다.
++ * 그래서 이 세 문단은 custom 조건으로라도 반드시 남겨야 한다 — 스키마가 혼인
++ * 기간·자녀 나이 같은 세부조건을 구조화해서 계산할 방법이 아직 없어(엔진에도
++ * 대응 프로필 필드가 없음) 원문 인용 그대로를 담는다.
++ */
++function parseSinhonhuimangCategories(
++  text: string,
++  warnings: ParseWarnings,
++): Partial<Record<SinhonhuimangCategoryKey, string>> {
++  const m1 = text.match(/①\s*신혼부부\s*[:：]/);
++  const m2 = text.match(/②\s*예비신혼부부\s*[:：]/);
++  const m3 = text.match(/③\s*한부모가족\s*[:：]/);
++  if (m1?.index == null || m2?.index == null || m3?.index == null) {
++    warnings.push(
++      "①신혼부부/②예비신혼부부/③한부모가족 자격 정의 문단(Ⅱ.1 신청자격)을 찾지 못함 — 이 상품의 핵심 자격조건(소득·자산과 별개로 존재)을 하나도 구조화하지 못함, 사람 확인 필요",
++    );
++    return {};
++  }
++  const endMatch = text.slice(m3.index).match(/■\s*유의사항/);
++  const endIdx = endMatch?.index != null ? m3.index + endMatch.index : m3.index + 1500;
++
++  // 실측: ③ 한부모가족 문단이 페이지 경계(6쪽→7쪽)를 넘어가는데, allText()가
++  // 페이지 텍스트를 그냥 이어붙이다 보니 6쪽 하단의 페이지 번호 각주("- 6 -")가
++  // 인용문 중간에 그대로 끼어든다 — 원문 인용의 정확성을 해치므로 제거한다.
++  const clean = (s: string) => s.replace(/-\s*\d{1,3}\s*-/g, " ").replace(/\s+/g, " ").trim();
++  return {
++    신혼부부: clean(text.slice(m1.index, m2.index)),
++    예비신혼부부: clean(text.slice(m2.index, m3.index)),
++    한부모가족: clean(text.slice(m3.index, endIdx)),
++  };
++}
++
++/**
++ * 이 서브타입의 공급대상 표는 mod02 기존 두 표(정식공고의 "주택관리번호/약식표기/
++ * 총공급세대수", 무순위의 "모델/약식표기/잔여세대수")와 열 구성이 전혀 다르다
++ * (실측: "블록/주택형/타입/발코니유형/세대당 주택면적(㎡)[세부 4열]/공유대지면적/
++ * 공급세대수[합계·기계약·금회공급 3열]/최고층수/1층세대수/입주지정기간"). 그래서
++ * 기존 parseSupplyUnits/parseMusuniSupplyUnits를 재사용하지 않고 이 표 전용으로
++ * 새로 짰다. 핵심은 "금회공급"(공공분양) 열 — "합계"(전체 세대)에서 "기계약"(이미
++ * 계약된 세대)을 뺀, 이번에 실제로 공급하는 잔여세대수다(뒤에 나오는 musuni의
++ * "잔여세대수"와 개념은 같은데 표 안에 3열로 나뉘어 계산돼 있는 점이 다름).
++ * 실측 검증: 개별 주택형별 금회공급 합(183+136+43+0+0+0=362)이 "합계"행의
++ * 금회공급(362)과 정확히 일치했다(59T1/T2/T3는 이번 회차 배정 0세대라 "-"로 표시됨,
++ * 55AH/55BH는 벽두께만 다른 구조변형이라 55A/55B와 세대수를 공유하고 별도 행에는
++ * 세대수 자체가 없음 — 헤더 3행 안에서 "금회공급" 열 값이 없는 행은 건너뛴다).
++ */
++function parseSinhonhuimangSupplyUnits(pdf: PdfExtraction, warnings: ParseWarnings): ApplyhomeSupplyUnit[] {
++  let header:
++    | {
++        page: number;
++        table: (string | null)[][];
++        modelCodeIdx: number;
++        typeIdx: number;
++        areaIdx: number;
++        thisRoundIdx: number;
++        dataStartRowIdx: number;
++      }
++    | undefined;
++
++  for (const page of pdf.pages) {
++    for (const table of page.tables) {
++      const headerRowIdx = table.findIndex((row) => findColIdx(row, /^주택형$/) >= 0 && findColIdx(row, /^타입$/) >= 0);
++      if (headerRowIdx < 0) continue;
++      const headerRow = table[headerRowIdx];
++      const modelCodeIdx = findColIdx(headerRow, /^주택형$/);
++      const typeIdx = findColIdx(headerRow, /^타입$/);
++
++      // "금회공급"·"주거전용" 서브헤더는 헤더행 바로 아래 몇 행 이내에 있다(3단
++      // 중첩 헤더: 합계/기계약/금회공급 → 그 아래 주거전용/주거공용/... 순) — 정확한
++      // 오프셋을 가정하지 않고 몇 행을 훑어 찾는다.
++      let thisRoundIdx = -1;
++      let areaIdx = -1;
++      let dataStartRowIdx = headerRowIdx + 1;
++      for (let i = headerRowIdx; i < Math.min(headerRowIdx + 4, table.length); i++) {
++        const row = table[i];
++        if (thisRoundIdx < 0) {
++          const r = findColIdx(row, /^금회공급/);
++          if (r >= 0) thisRoundIdx = r;
++        }
++        if (areaIdx < 0 && findColIdx(row, /^주거전용$/) >= 0) {
++          areaIdx = findColIdx(row, /^주거전용$/);
++          dataStartRowIdx = i + 1;
++        }
++      }
++      if (thisRoundIdx < 0) continue; // "타입"이라는 단어를 쓰는 다른 표일 수 있음 — 못 찾으면 다음 표로
++
++      header = { page: page.pageNumber, table, modelCodeIdx, typeIdx, areaIdx, thisRoundIdx, dataStartRowIdx };
++      break;
++    }
++    if (header) break;
++  }
++
++  if (!header) {
++    warnings.push("공급대상 표(주택형/타입/금회공급 등)를 찾지 못함 — 표 헤더 문구가 이 문서에서 다를 수 있음");
++    return [];
++  }
++  if (header.areaIdx < 0) {
++    warnings.push("공급대상 표에서 '주거전용' 면적 열을 찾지 못해 전용면적 없이 세대수만 추출됨");
++  }
++
++  const units: ApplyhomeSupplyUnit[] = [];
++  let sumThisRound = 0;
++  let declaredThisRound: number | undefined;
++
++  for (const row of header.table.slice(header.dataStartRowIdx)) {
++    const modelCodeCell = row[header.modelCodeIdx];
++    if (modelCodeCell != null && /^합\s*계$/.test(modelCodeCell.trim())) {
++      declaredThisRound = parseUnitCount(row[header.thisRoundIdx]);
++      continue;
++    }
++    const typeCell = row[header.typeIdx];
++    if (!typeCell) continue; // 빈 줄이거나 셀 병합으로 데이터가 없는 행 — 조용히 건너뜀
++    const thisRound = parseUnitCount(row[header.thisRoundIdx]);
++    // null(값 자체가 없음, "-" 아님)이면 55AH/55BH처럼 벽두께만 다른 구조변형
++    // 행이라 별도 물량이 없다는 뜻 — 조용히 건너뛴다("-"는 0세대로 정상 포함).
++    if (thisRound == null) continue;
++    const exclusiveAreaM2 = header.areaIdx >= 0 && row[header.areaIdx] ? parseFloat(row[header.areaIdx]!) : undefined;
++    units.push({
++      unitTypeNo: typeCell.trim(),
++      modelCode: modelCodeCell?.trim() ?? typeCell.trim(),
++      compactLabel: typeCell.trim(),
++      exclusiveAreaM2,
++      totalUnits: thisRound,
++    });
++    sumThisRound += thisRound;
++  }
++
++  if (units.length === 0) {
++    warnings.push(`공급대상 표(${header.page}쪽)를 찾았지만 주택형 데이터 행을 하나도 읽지 못함`);
++  } else if (declaredThisRound != null && declaredThisRound !== sumThisRound) {
++    warnings.push(
++      `공급대상 표 합계 검증 실패: 표의 "합계" 행 금회공급(${declaredThisRound}세대)과 주택형별 금회공급 합(${sumThisRound}세대)이 다름 — 표 추출이 일부 행을 놓쳤을 수 있음`,
++    );
++  }
++  return units;
++}
++
++/**
++ * LH 신혼희망타운 "선착순 동호지정" 추가(잔여세대) 공고 파서.
++ * docs/mod02-applyhome-apt-format.md 서브타입 3 참고.
++ *
++ * 표본 1건(울산다운2 A-9블록, LH 부산울산지역본부)만 확보한 상태 — SH·정식공고
++ * 처럼 여러 건 교차검증되지 않았다. "확인됨"이라 적은 것도 전부 이 문서 하나에서
++ * 직접 읽은 사실이고, 다른 LH 신혼희망타운 선착순 공고에도 그대로인지는 불명.
++ *
++ * 무순위(사후) 공고(parseMusuniNotice)와 겉보기엔 비슷하다("소득·자산·거주지역·
++ * 청약저축 불문") — 하지만 근본적으로 다른 두 가지가 있다: (1) 순위/배점이 없는
++ * 대신 "무작위 추첨"이 아니라 "선착순"(먼저 신청한 사람이 그냥 배정받음) 방식이고
++ * (2) "신혼부부/예비신혼부부/한부모가족" 중 하나여야 한다는, 표지 문구만 봐서는
++ * 드러나지 않는 이 상품 고유의 핵심 자격이 본문에 별도로 있다(위 parseSinhonhuimangCategories
++ * 코멘트 참고) — 무순위 공고는 이런 자격 제한이 전혀 없었다.
++ */
++export function parseSinhonhuimangFcfsNotice(pdf: PdfExtraction): { program: HousingProgram; supplyUnits: ApplyhomeSupplyUnit[] } {
++  const warnings: ParseWarnings = [];
++  const text = allText(pdf);
++  const flat = text.replace(/\s+/g, " ");
++
++  const title = extractSinhonhuimangTitle(pdf, warnings) ?? "신혼희망타운(공공분양) 추가 입주자모집공고(선착순, 제목 미확인)";
++
++  // 실측: 본문 곳곳에 "입주자모집공고일(2026.08.14.)"이 괄호 형태로 반복 인용된다
++  // (Ⅱ장 신청자격 문장, Ⅲ장 계약서류 안내 등 4회 이상) — 전부 같은 날짜라 첫
++  // 매치를 신뢰할 수 있다. 표지 배너(위 extractSinhonhuimangTitle 코멘트의 중복
++  // 렌더링 아티팩트)에 있는 "이 주택의 입주자모집공고일은 YYYY.MM.DD.이며"쪽 앵커는
++  // 쓰지 않는다(이 문서는 배너가 아니라 본문에서만 신뢰할 수 있는 날짜를 준다).
++  const dateMatch = text.match(/입주자모집공고일\((\d{4})\.(\d{1,2})\.(\d{1,2})\.\)/);
++  let noticeDate: string | undefined;
++  if (dateMatch) {
++    const [, y, m, d] = dateMatch;
++    noticeDate = `${y}-${m.padStart(2, "0")}-${d.padStart(2, "0")}`;
++  } else {
++    warnings.push("입주자모집공고일을 찾지 못함(앵커: '입주자모집공고일(YYYY.MM.DD.)')");
++  }
++
++  if (!/에\s*한해\s*선착순\s*동호지정이\s*가능/.test(flat)) {
++    warnings.push("'~에 한해 선착순 동호지정이 가능' 문구를 찾지 못함 — 이 공고문이 실제로 선착순 방식인지 재확인 필요");
++  }
++
++  // 실측: "소득 및 자산요건, 거주지역, 신청자의 청약저축 가입여부, 과거당첨사실여부를
++  // 불문" 문장이 표지(1쪽)와 본문(Ⅱ.1 신청자격, 문장 끝 "다만, ~") 두 곳에 글자
++  // 그대로 반복된다 — 줄바꿈 위치만 문서마다 다를 수 있어 공백을 접은 flat에서 찾는다.
++  if (!/소득\s*및\s*자산요건,\s*거주지역,\s*신청자의\s*청약저축\s*가입여부,\s*과거당첨사실여부를\s*불문/.test(flat)) {
++    warnings.push(
++      "'소득 및 자산요건, 거주지역, 청약저축 가입여부, 과거당첨사실여부를 불문' 문구를 찾지 못함 — 소득/자산/거주지역/통장 요건이 실제로 없는지 재확인 필요",
++    );
++  }
++
++  const categories = parseSinhonhuimangCategories(text, warnings);
++  const agency = parseAgency(pdf, warnings);
++  const supplyUnits = parseSinhonhuimangSupplyUnits(pdf, warnings);
++
++  const locationMatch = text.match(/[■❚]\s*공급위치\s*[:：]\s*([^\n]+)/);
++  const supplyLocation = locationMatch?.[1]?.trim();
++  if (!supplyLocation) warnings.push("공급위치를 찾지 못함");
++
++  const ageCustom: RuleCondition = {
++    type: "custom",
++    description: "만 19세 이상 성년자일 것 — 스키마에 나이 하한 조건 타입이 없어 custom으로 표현",
++  };
++
++  const buildTrack = (
++    id: string,
++    label: SinhonhuimangCategoryKey,
++    householdNote: string,
++  ): HousingProgram["eligibilityTracks"][number] => {
++    const categoryText = categories[label];
++    const conditions: RuleCondition[] = [{ type: "household-status", value: "무주택세대구성원" }, ageCustom];
++    conditions.push(
++      categoryText
++        ? { type: "custom", description: `[${label} 자격기준, 원문 인용] ${categoryText}` }
++        : { type: "custom", description: `${label} 자격기준 문단을 원문에서 찾지 못함 — 사람 확인 필요` },
++    );
++    return {
++      id,
++      label,
++      rank: 1,
++      conditions,
++      note:
++        `${householdNote} 거주지역·소득·자산·청약저축 가입여부·과거당첨사실여부는 불문(원문 확인됨). ` +
++        "순위 개념이 없는 선착순 방식이라 rank=1은 placeholder — 실제로는 자격 충족자가 계약창구에 방문한 순서대로 동·호수를 배정받는다.",
++    };
++  };
++
++  const eligibilityTracks = [
++    buildTrack("et-sinhonbubu", "신혼부부", "무주택세대구성원 정의는 일반적인 정의(가~마목)를 그대로 따름."),
++    buildTrack(
++      "et-yebi-sinhonbubu",
++      "예비신혼부부",
++      "무주택 판정 대상이 '혼인으로 구성될 세대'(입주 시 등재될 세대원 전원, 원문 확인)로 확장되는 특례가 있음 — household-status 값 자체는 재사용하되 판정 대상 정의가 다르다는 점에 유의.",
++    ),
++    buildTrack("et-hanbumo-gajok", "한부모가족", "무주택세대구성원 정의는 일반적인 정의(가~마목)를 그대로 따름."),
++  ];
++
++  const program: HousingProgram = {
++    id: "applyhome-apt-sinhonhuimang-fcfs-unknown",
++    agency: agency ?? "미확인 — 이 문서의 사업주체 표 구조를 자동으로 인식하지 못함(원문 확인 필요)",
++    title,
++    noticeDate: noticeDate ?? "unknown",
++    supplyType: "신혼희망타운(공공분양) 선착순",
++    rankingModel: { kind: "first-come-first-served" },
++    incomeThresholds: [],
++    assetThresholds: [],
++    eligibilityTracks,
++    scoreRubrics: [],
++    tieBreakers: [
++      {
++        type: "custom",
++        description: "동시 접수 시 계약 창구 방문 순서(선착순)로 결정 — 스키마에 '도착 순서'라는 TieBreaker 종류가 없어 custom으로 표현",
++      },
++    ],
++    verifiedBy: "rule-parsed",
++    parseWarnings: warnings,
++    sourceNote:
++      `공급위치: ${supplyLocation ?? "미확인"}. 표본 1건(울산다운2 A-9블록, LH)만 확인 — 다른 LH 신혼희망타운 선착순(잔여세대) ` +
++      "공고문에도 이 구조가 그대로인지는 미검증. 문의처는 원문 1쪽 '구분/연락처' 표 기준 052-711-0014(LH울산사업본부 " +
++      "보상판매팀)로 확인되며, 공용 extractContactPhones()는 신혼희망타운 전용 모기지 관련 은행/기관 전화번호(우리은행 등)도 " +
++      "☎ 표시 때문에 같이 잡을 수 있어 실제 문의처인지 사람이 확인해야 함.",
++  };
++
++  return { program, supplyUnits };
++}
++
+ // ── "정식 공고" — 공통 유의사항에서 특별공급 그룹별 자격요건 추출 ──────
+ 
+ interface SavingsSpec {
+@@ -774,13 +1122,24 @@ function parseAgency(pdf: PdfExtraction, warnings: ParseWarnings): string | unde
+       // 열이 있다고 가정하면 이 표를 놓친다 — 대신 "사업주체로 시작하는 셀"과
+       // "시공사인 셀"이 같은 행에 있는지로 헤더 행을 찾는다(4건 모두 이 두 열은
+       // 항상 같은 행에 존재).
++      // 실측 일반화(울산다운2 신혼희망타운, LH, 2026-09-10): 이 문서(공공주택,
++      // LH)는 헤더 셀이 "시공사"가 아니라 "시공업체(사업자등록번호)"다 — 민영주택
++      // 4건은 전부 "시공사"였는데 LH 공공주택 표는 다른 용어를 쓴다는 뜻. 정확일치
++      // 대신 "시공(사|업체)" 접두 매칭으로 완화해서 두 표현 다 잡는다(기존 "시공사"
++      // 정확매치는 이 완화된 패턴의 부분집합이라 기존 문서 인식에는 영향 없음).
+       const headerRowIdx = table.findIndex(
+-        (row) => row.some((c) => c && /^사업주체/.test(normCell(c))) && row.some((c) => c && normCell(c) === "시공사"),
++        (row) =>
++          row.some((c) => c && /^사업주체/.test(normCell(c))) && row.some((c) => c && /^시공(사|업체)/.test(normCell(c))),
+       );
+       if (headerRowIdx < 0) continue;
+       const headerRow = table[headerRowIdx];
+       const agencyColIdx = headerRow.findIndex((c) => c && /^사업주체/.test(normCell(c)));
+       if (agencyColIdx < 0) continue;
++      // 실측(울산다운2 신혼희망타운, LH): "상호"/"법인등록번호" 행 구분 없이 한
++      // 셀에 "한국토지주택공사 부산울산지역본부\n(605-82-11744)"처럼 상호와
++      // 사업자등록번호가 줄바꿈으로 함께 들어있다 — 첫 줄만 취하면 상호만 깔끔하게
++      // 남는다(줄바꿈이 없는 기존 문서에서는 이 split이 아무 효과가 없어 안전함).
++      const firstLine = (s: string) => s.split("\n")[0]?.trim() ?? "";
+       // 우선 "상호"라고 명시된 행을 찾되(브라운스톤·천안), 실측(의왕역 SK VIEW
+       // 무순위): 이 표의 왼쪽 라벨 열("상호"/"법인등록번호"/"주소")이 pdfplumber
+       // 표 추출 시 통째로 None이 되어 라벨 자체가 없는 경우가 있다 — 이때는
+@@ -790,11 +1149,11 @@ function parseAgency(pdf: PdfExtraction, warnings: ParseWarnings): string | unde
+       const explicitRow = table.find((r, i) => i > headerRowIdx && normCell(r[0]) === "상호");
+       if (explicitRow) {
+         const value = explicitRow[agencyColIdx]?.trim();
+-        if (value) return value;
++        if (value) return firstLine(value);
+       }
+       for (let i = headerRowIdx + 1; i < table.length; i++) {
+         const cell = table[i][agencyColIdx]?.trim();
+-        if (cell && !/^[\d\s-]+$/.test(cell)) return cell;
++        if (cell && !/^[\d\s-]+$/.test(cell)) return firstLine(cell);
+       }
+     }
+   }
+@@ -990,12 +1349,16 @@ export function parseApplyhomeApt(pdf: PdfExtraction): ParsedApplyhomeApt {
+     const { program, supplyUnits } = parseFullNotice(pdf);
+     return { subtype, program, supplyUnits, contactPhones, warnings: program.parseWarnings ?? [] };
+   }
++  if (subtype === "sinhonhuimang-fcfs-notice") {
++    const { program, supplyUnits } = parseSinhonhuimangFcfsNotice(pdf);
++    return { subtype, program, supplyUnits, contactPhones, warnings: program.parseWarnings ?? [] };
++  }
+ 
+   return {
+     subtype: "unknown",
+     program: null,
+     supplyUnits: [],
+     contactPhones,
+-    warnings: ["청약홈 APT '정식 공고' 또는 '무순위(사후) 공고' 서식으로 인식되지 않음 — Tier C(메타데이터만)로 처리해야 함"],
++    warnings: ["청약홈 APT '정식 공고'/'무순위(사후) 공고'/'신혼희망타운 선착순 공고' 서식으로 인식되지 않음 — Tier C(메타데이터만)로 처리해야 함"],
+   };
+ }
+diff --git a/src/parser/applyhome-public-rental.ts b/src/parser/applyhome-public-rental.ts
+new file mode 100644
+index 0000000..0a7b793
+--- /dev/null
++++ b/src/parser/applyhome-public-rental.ts
+@@ -0,0 +1,730 @@
++import type {
++  AssetThreshold,
++  EligibilityTrack,
++  HousingProgram,
++  IncomeThresholdTable,
++  MedianIncomeTable,
++  RuleCondition,
++  ScoreItem,
++  ScoreRubric,
++  ScoreTier,
++  ThresholdAdjustment,
++  TieBreaker,
++} from "../types/program";
++import { allText, findPage, parseCommaNumber, type PdfExtraction, type ParseWarnings } from "./types";
++
++/**
++ * Tier A(부분) 규칙기반 파서 — LH "통합공공임대주택" 입주자모집공고 전용.
++ * docs/mod04-public-rental-housing-format.md 참고.
++ *
++ * ⚠️ 확보한 실물 샘플이 "강원횡성 통합공공임대주택" 1건뿐이다. SH·청약홈 APT처럼
++ * 여러 건으로 앵커를 교차검증하지 못했으므로, 여기 있는 앵커 문구·표 구조가 다른
++ * 회차/단지의 통합공공임대주택 공고문에서도 그대로인지, 나아가 같은 LH라도
++ * 국민임대·영구임대·행복주택 등 다른 "임대" 상품에도 통하는지는 전혀 검증되지
++ * 않았다 — detectIntegratedPublicRentalNotice가 인식하지 못하면 즉시 Tier C로
++ * 넘겨야 한다(억지로 이 파서를 태우지 않는다).
++ *
++ * 의도적으로 다루지 않는 것(자세한 근거는 mod04 문서 참고, 여기서는 요약만):
++ *  1. 소득연계형 임대료(35~90%) 산정 — "당첨 가능한가"가 아니라 "당첨되면 얼마
++ *     내는가"라는 별개의 질문이라 이번 라운드 스키마(HousingProgram)의 범위 밖으로
++ *     남겨둔다. RentScheduleTable류의 새 타입이 필요하다.
++ *  2. 다단계 선정절차(① 2세미만자녀 우선 → ② 배점 → ③ 추첨, 장애인 5단계,
++ *     일반공급 신생아우선추첨 5%+법정비율) — ScoreRubric은 "내 배점 합계"까지만
++ *     계산하고, "그래서 당첨권에 드는지"(정원·경쟁자 분포가 필요한 시뮬레이션)는
++ *     SH 때부터 범위 밖으로 명시된 영역이다(program.ts RankingModel 코멘트 참고).
++ *     tieBreakers에 서술형(custom)으로만 남기고 엔진이 계산하지 않는다.
++ *  3. 배점표의 "해당 세대 월평균소득(출산자녀수별로 구간이 다름)" 항목 — 점수가
++ *     소득%과 출산자녀수 두 변수에 동시에 의존하는 이중조건표라 기존
++ *     ScoreItem/ScoreTier(단일 변수 minValue)로 표현이 안 되고, 계산하려면
++ *     scoring.ts가 MedianIncomeTable까지 받아야 하는 더 큰 엔진 확장이 필요하다.
++ *     이번 라운드에서는 이 항목만 배점표에서 제외하고 note로 명시한다(즉 이 배점
++ *     rubric의 합계는 진짜 만점이 아니라 "이 엔진이 계산 가능한 항목만의 합"이다).
++ *  4. 입주자격 구분(11종) 각각의 세부 예외조항(㉮㉯㉰… 개별 소득·자산요건 면제)까지는
++ *     분해하지 않는다 — RuleCondition["custom"]으로 카테고리 단위 요약만 남긴다.
++ */
++
++export interface ParsedPublicRentalNotice {
++  program: HousingProgram;
++  medianIncomeTable: MedianIncomeTable | undefined;
++  warnings: ParseWarnings;
++}
++
++// ── 서식 판별 ────────────────────────────────────────────────────
++
++/**
++ * 이 문서가 "통합공공임대주택" 서식인지 판별한다. 실측: 표지 제목에
++ * "통합공공임대주택"이 그대로 박혀 있고("강원횡성 통합공공임대주택 입주자
++ * 모집공고", 1쪽), 임대조건 산정 방식을 설명하는 "가구원수별 기준 중위소득"
++ * 문구(4쪽)가 이 상품군의 소득연계형 임대료 체계를 가리키는 고유 신호다.
++ * 둘 다 없으면 이 파서가 아는 서식이 아니라는 뜻이므로 호출부가 Tier C로
++ * 처리해야 한다.
++ */
++export function detectIntegratedPublicRentalNotice(pdf: PdfExtraction): boolean {
++  const titleLine = pdf.pages[0]?.text.split("\n").find((l) => /입주자\s*모집공고/.test(l));
++  if (!titleLine || !/통합공공임대주택/.test(titleLine)) return false;
++  const text = allText(pdf);
++  return /가구원수별\s*기준\s*중위소득/.test(text);
++}
++
++// ── 표 유틸(공통) ────────────────────────────────────────────────
++
++type Row = (string | null)[];
++
++/** normCell과 동일하지만 이 파일 전용으로 별도 둔다(applyhome-apt.ts 비공개 함수 재사용 안 함). */
++function norm(cell: string | null): string {
++  return (cell ?? "").replace(/\s+/g, "");
++}
++
++/**
++ * pdfplumber가 병합된 셀을 None으로 비워두는 패턴(위쪽 셀 값이 아래로 이어짐)을
++ * 되살린다. colIdxs로 지정한 열만 위에서부터 마지막 non-null 값으로 채운다.
++ */
++function forwardFill(table: Row[], colIdxs: number[]): Row[] {
++  const last: (string | null)[] = new Array(colIdxs.length).fill(null);
++  return table.map((row) => {
++    const copy = [...row];
++    colIdxs.forEach((c, i) => {
++      if (copy[c] != null && norm(copy[c]) !== "") last[i] = copy[c];
++      else copy[c] = last[i];
++    });
++    return copy;
++  });
++}
++
++function parsePercentCell(cell: string | null): number | undefined {
++  const m = norm(cell).match(/^(\d+)%$/);
++  return m ? parseInt(m[1], 10) : undefined;
++}
++
++/** "769,271"처럼 "원" 접미사 없이 콤마만 있는 순수 숫자 셀(4쪽 기준 중위소득 표, 단위는 표 제목에만 표시됨). */
++function parsePlainNumberCell(cell: string | null): number | undefined {
++  const m = norm(cell).match(/^([\d,]+)$/);
++  return m ? parseCommaNumber(m[1]) : undefined;
++}
++
++/** "N인"/"N인 이상"/"N명"/"N명 이상" → {min, max?}. "이상" 없으면 정확히 N(min=max=N). */
++function parseCountBucket(cell: string | null): { min: number; max?: number } | undefined {
++  const flat = norm(cell);
++  const m = flat.match(/^(\d+)[인명](이상)?$/);
++  if (!m) return undefined;
++  const n = parseInt(m[1], 10);
++  return m[2] ? { min: n } : { min: n, max: n };
++}
++
++/**
++ * 배점표 구간 라벨("3인 이상"/"5년 이상\n3년 미만"류)에서 ScoreTier.minValue를
++ * 뽑는다. applyhome-apt.ts의 genericTierMinValue와 비슷한 목적이지만, 이 문서의
++ * 배점표는 "A 이상 B 미만"류 조합이 없고 "N단위 이상" 또는 "N단위(단독)" 또는
++ * "N단위 미만(하한 없음, 최하위 구간)" 세 가지 형태만 나와 훨씬 단순하다.
++ */
++function tierMinValueFromLabel(label: string): number {
++  const flat = label.replace(/\s+/g, "");
++  let m = flat.match(/^(\d+)(?:인|명|년|회)이상/);
++  if (m) return parseInt(m[1], 10);
++  if (/^\d+(?:인|명|년|회)미만$/.test(flat)) return 0;
++  m = flat.match(/^(\d+)(?:인|명|년|회)$/);
++  if (m) return parseInt(m[1], 10);
++  return 0;
++}
++
++// ── 메타데이터 ───────────────────────────────────────────────────
++
++function parseMetadata(pdf: PdfExtraction, warnings: ParseWarnings) {
++  const titleLine = pdf.pages[0]?.text.split("\n").find((l) => /입주자\s*모집공고/.test(l))?.trim();
++  if (!titleLine) warnings.push("표지 제목 줄을 찾지 못함");
++
++  const text = allText(pdf);
++  const dateMatch = text.match(/모집공고일\s*[\[(]\s*(\d{4})\.\s*(\d{1,2})\.\s*(\d{1,2})\.\s*[\])]/);
++  let noticeDate: string | undefined;
++  if (dateMatch) {
++    const [, y, m, d] = dateMatch;
++    noticeDate = `${y}-${m.padStart(2, "0")}-${d.padStart(2, "0")}`;
++  } else {
++    warnings.push("입주자 모집공고일을 찾지 못함");
++  }
++
++  const mgmtMatch = text.match(/주택관리번호\s*\[?\s*(\d{6,})\s*\]?/);
++  const housingManagementNumber = mgmtMatch?.[1];
++  if (!housingManagementNumber) warnings.push("주택관리번호를 찾지 못함");
++
++  const agency = /한국토지주택공사/.test(text) ? "한국토지주택공사(LH)" : undefined;
++  if (!agency) warnings.push("시행자(사업주체)를 찾지 못함 — '한국토지주택공사' 문구가 없음");
++
++  return { titleLine, noticeDate, housingManagementNumber, agency };
++}
++
++// ── 가구원수별 기준 중위소득 표 ──────────────────────────────────
++
++/**
++ * 실측: SH·청약홈 APT는 "도시근로자 가구원수별 가구당 월평균소득"(통계청)을
++ * 참조하지만, 이 문서는 "가구원수별 기준 중위소득"(보건복지부 고시)을 참조한다 —
++ * 통계 기준 자체가 다른 별개의 표라서 medianIncome2026(SH 전용)을 재사용하지 않고
++ * 이 문서에서 새로 추출한다. 표(4쪽)가 pdfplumber로 깔끔하게 추출되어(실측 확인)
++ * 표 기반으로 파싱한다(SH는 표 추출이 깨져서 텍스트 정규식으로 파싱했던 것과 다름).
++ */
++function parseMedianIncomeTable(pdf: PdfExtraction, warnings: ParseWarnings): MedianIncomeTable | undefined {
++  const page = findPage(pdf, /가구원수별\s*기준\s*중위소득/);
++  if (!page) {
++    warnings.push("가구원수별 기준 중위소득 표가 있는 페이지를 찾지 못함");
++    return undefined;
++  }
++  // 퍼센트 헤더 행("~30%","~50%",...,"~200%")을 앵커로 표를 찾는다 — 이 행이
++  // 병합 없이 항상 13개 값을 온전히 담고 있어(실측) 가장 신뢰할 수 있는 앵커다.
++  const table = page.tables.find((t) => t.some((row) => row.filter((c) => c != null && /^~\d+%$/.test(norm(c))).length >= 10));
++  if (!table) {
++    warnings.push("가구원수별 기준 중위소득 표를 찾았으나 퍼센트 헤더 행(~30%~~200%)을 찾지 못함");
++    return undefined;
++  }
++  const headerRowIdx = table.findIndex((row) => row.filter((c) => c != null && /^~\d+%$/.test(norm(c))).length >= 10);
++  const headerRow = table[headerRowIdx];
++  const percents: (number | undefined)[] = headerRow.map((c) => {
++    const m = norm(c).match(/^~(\d+)%$/);
++    return m ? parseInt(m[1], 10) : undefined;
++  });
++
++  const byPercent: Record<number, Record<number, number>> = {};
++  let rowsFound = 0;
++  for (const row of table.slice(headerRowIdx + 1)) {
++    const householdCell = row[0];
++    const bucket = householdCell ? parseCountBucket(householdCell) : undefined;
++    if (!bucket || bucket.min !== bucket.max) continue; // "8인" 같은 정확한 값만(합계행 등 제외)
++    const household = bucket.min;
++    let filled = 0;
++    percents.forEach((p, idx) => {
++      if (p == null) return;
++      const won = parsePlainNumberCell(row[idx]);
++      if (won == null) return;
++      byPercent[p] = byPercent[p] ?? {};
++      byPercent[p][household] = won;
++      filled++;
++    });
++    if (filled > 0) rowsFound++;
++  }
++
++  if (rowsFound === 0) {
++    warnings.push("가구원수별 기준 중위소득 표에서 데이터 행을 하나도 읽지 못함");
++    return undefined;
++  }
++  if (rowsFound < 8) {
++    warnings.push(`가구원수별 기준 중위소득 표에서 ${rowsFound}개 가구원수 행만 찾음(보통 1~8인 8개) — 표가 페이지 경계에서 잘렸을 수 있음`);
++  }
++
++  warnings.push(
++    "9인 이상 가구 확장값(원문: '8인을 초과하는 가구의 기준 중위소득(100%)은 1인 증가 시마다 959,198원씩 증가')은 " +
++      "100% 열에 대해서만 명시돼 있어 MedianIncomeTable.extraPerPersonAbove6(6인 기준 가정)로 정확히 표현할 수 없다 — " +
++      "채우지 않음. 9인 이상 가구는 이 표만으로는 조회가 unknown으로 남는다.",
++  );
++
++  return {
++    id: "mohw-median-income-2026",
++    year: 2026,
++    sourceNote: "보건복지부 고시 제2025-135호(2026년 기준) 가구원수별 기준 중위소득 — 강원횡성 통합공공임대주택 공고문 4쪽에서 추출.",
++    byPercent,
++  };
++}
++
++// ── 자산기준표(공통, 출산자녀 가산) ──────────────────────────────
++
++/**
++ * 실측: 이 표(12쪽)는 pdfplumber.extract_tables()가 헤더만 잡고 값 셀은 전부
++ * None으로 놓친다(SH 51차의 ⑤-2 항목 누락과 같은 종류의 표 경계 인식 실패,
++ * extract_text()에는 값이 온전히 있음 — 실측 확인). 그래서 표가 아니라 본문
++ * 텍스트에서 "총자산가액 ... 이하 ... 이하 ... 이하 / 자동차가액 ... 이하 ... 이하
++ * ... 이하" 문장을 정규식으로 읽는다. 우선공급·일반공급·주거약자용 세 절 모두
++ * 이 값을 그대로 재인용하므로("자산기준: 총자산 345,000,000원 및 자동차
++ * 45,420,000원 이하 + @%") 문서 전체에서 하나만 있으면 된다.
++ */
++function parseAssetThreshold(pdf: PdfExtraction, warnings: ParseWarnings): AssetThreshold | undefined {
++  const flat = allText(pdf).replace(/\s+/g, " ");
++  const m = flat.match(
++    /출산자녀수\(태아\s*포함\)에\s*따른\s*자산기준\s*금액[\s\S]{0,120}?총자산가액\s*([\d,]+)원\s*이하\s*([\d,]+)원\s*이하\s*([\d,]+)원\s*이하\s*자동차가액\s*([\d,]+)원\s*이하\s*([\d,]+)원\s*이하\s*([\d,]+)원\s*이하/,
++  );
++  if (!m) {
++    warnings.push("자산기준표(출산자녀수에 따른 자산기준 금액, 12쪽)를 찾지 못함 — 모든 트랙의 자산 판정을 하지 못함");
++    return undefined;
++  }
++  const [, asset0, asset1, asset2, car0, car1, car2] = m.map(parseCommaNumber) as unknown as [never, number, number, number, number, number, number];
++  const adjustments: ThresholdAdjustment[] = [
++    {
++      reason: "출산자녀(태아 포함) 1인",
++      appliesWhen: [{ type: "newborn-children-count", min: 1, max: 1 }],
++      totalAssetBonusWon: asset1 - asset0,
++      vehicleValueBonusWon: car1 - car0,
++    },
++    {
++      reason: "출산자녀(태아 포함) 2인 이상",
++      appliesWhen: [{ type: "newborn-children-count", min: 2 }],
++      totalAssetBonusWon: asset2 - asset0,
++      vehicleValueBonusWon: car2 - car0,
++    },
++  ];
++  return {
++    id: "at-integrated-rental",
++    appliesWhen: [],
++    totalAssetLimitWon: asset0,
++    vehicleValueLimitWon: car0,
++    adjustments,
++    note: "우선공급·일반공급·주거약자용 공통(12·15·20·22쪽 동일 금액 재인용 확인). 철거민 등 일부 우선공급 세부 유형은 자산요건 자체가 면제되나(16~18쪽 각주), 이 표는 그 예외를 appliesWhen에 반영하지 않는다 — mod04 알려진 갭.",
++  };
++}
++
++// ── 소득기준표(세대원수×출산자녀수, 필요 시 맞벌이) ──────────────
++
++interface IncomeRow {
++  household: { min: number; max?: number };
++  newborn: { min: number; max?: number };
++  percent: number;
++  dualIncome?: boolean;
++}
++
++/**
++ * "세대원수 → 출산자녀수 → 최종 %" 행 목록을 세대원수(및 맞벌이가 있으면 맞벌이)
++ * 버킷별로 묶어 IncomeThresholdTable로 만든다. 각 버킷 안에서 출산자녀 0명(또는
++ * 최솟값) 행을 기준(percentOfMedianIncome)으로 삼고, 나머지 행은 그 차이만큼
++ * percentagePointBonus를 주는 adjustments로 표현한다 — SH의 "출산자녀 가산"
++ * 패턴(program.ts ThresholdAdjustment 코멘트)을 그대로 재사용한 것이라
++ * pickApplicableAdjustment(엔진, 최초 매치 1개만 적용)를 고치지 않아도 된다.
++ */
++function buildIncomeThresholds(rows: IncomeRow[], idPrefix: string, groupNote: string): IncomeThresholdTable[] {
++  const buckets = new Map<string, IncomeRow[]>();
++  for (const r of rows) {
++    const key = `${r.household.min}-${r.household.max ?? "+"}-${r.dualIncome ?? "na"}`;
++    const arr = buckets.get(key) ?? [];
++    arr.push(r);
++    buckets.set(key, arr);
++  }
++
++  const tables: IncomeThresholdTable[] = [];
++  for (const [key, bucketRows] of buckets) {
++    const sorted = [...bucketRows].sort((a, b) => a.newborn.min - b.newborn.min);
++    const base = sorted[0];
++    const appliesWhen: RuleCondition[] = [{ type: "household-size", min: base.household.min, max: base.household.max }];
++    if (base.dualIncome != null) appliesWhen.push({ type: "dual-income", value: base.dualIncome });
++    const adjustments: ThresholdAdjustment[] = sorted.slice(1).map((r) => ({
++      reason: `출산자녀(태아 포함) ${r.newborn.max == null ? `${r.newborn.min}명 이상` : `${r.newborn.min}명`}`,
++      appliesWhen: [{ type: "newborn-children-count", min: r.newborn.min, max: r.newborn.max }],
++      percentagePointBonus: r.percent - base.percent,
++    }));
++    tables.push({
++      id: `${idPrefix}-h${key.replace(/\//g, "")}`,
++      appliesWhen,
++      medianIncomeTableId: "mohw-median-income-2026",
++      percentOfMedianIncome: base.percent,
++      adjustments: adjustments.length > 0 ? adjustments : undefined,
++      note: groupNote,
++    });
++  }
++  return tables;
++}
++
++function extractRowsFromTable(
++  table: Row[],
++  headerAnchorColRe: RegExp,
++  cols: { household: number; newborn: number; percent: number; dualIncome?: number },
++): IncomeRow[] {
++  const headerRowIdx = table.findIndex((row) => row.some((c) => c != null && headerAnchorColRe.test(norm(c))));
++  if (headerRowIdx < 0) return [];
++  const fillCols = [cols.household, ...(cols.dualIncome != null ? [cols.dualIncome] : [])];
++  const filled = forwardFill(table.slice(headerRowIdx + 1), fillCols);
++  const rows: IncomeRow[] = [];
++  for (const row of filled) {
++    const household = parseCountBucket(row[cols.household]);
++    const newborn = parseCountBucket(row[cols.newborn]);
++    const percent = parsePercentCell(row[cols.percent]);
++    if (!household || !newborn || percent == null) continue;
++    const dualCell = cols.dualIncome != null ? norm(row[cols.dualIncome]) : undefined;
++    const dualIncome = dualCell === "○" ? true : dualCell === "×" ? false : undefined;
++    rows.push({ household, newborn, percent, dualIncome });
++  }
++  return rows;
++}
++
++/** 우선공급 소득·자산기준(15쪽) — 모든 우선공급 세부 유형이 공유하는 단일 표. */
++function parsePriorityIncomeThresholds(pdf: PdfExtraction, warnings: ParseWarnings): IncomeThresholdTable[] {
++  const page = findPage(pdf, /우선공급[\s\S]{0,80}?신청가능\s*소득[ㆍ·]자산기준/);
++  const table = page?.tables.find((t) => t.some((row) => row.some((c) => c != null && norm(c) === "①세대원수")));
++  if (!table) {
++    warnings.push("우선공급 소득·자산기준표(15쪽)를 찾지 못함 — 우선공급 11개 트랙의 소득 판정을 하지 못함");
++    return [];
++  }
++  const rows = extractRowsFromTable(table, /^①세대원수$/, { household: 1, newborn: 2, percent: 3 });
++  if (rows.length === 0) {
++    warnings.push("우선공급 소득·자산기준표를 찾았으나 데이터 행을 하나도 읽지 못함");
++    return [];
++  }
++  return buildIncomeThresholds(rows, "it-priority", "우선공급 11개 세부 유형 공통(15쪽) — 일부 유형은 특정 사유(철거민 등 일부 항목 등)에서 소득요건 자체가 면제되나 이 표는 그 예외를 반영하지 않는다.");
++}
++
++/** 주거약자용 주택 소득·자산기준(22쪽) — 페이지 구조가 우선공급표와 거의 동일. */
++function parseAccessibleIncomeThresholds(pdf: PdfExtraction, warnings: ParseWarnings): IncomeThresholdTable[] {
++  const page = findPage(pdf, /주거약자용\s*주택공급/);
++  const table = page?.tables.find((t) => t.some((row) => row.some((c) => c != null && norm(c) === "세대원수")));
++  if (!table) {
++    warnings.push("주거약자용 주택 소득·자산기준표(22쪽)를 찾지 못함");
++    return [];
++  }
++  const rows = extractRowsFromTable(table, /^세대원수$/, { household: 1, newborn: 2, percent: 3 });
++  if (rows.length === 0) {
++    warnings.push("주거약자용 주택 소득·자산기준표를 찾았으나 데이터 행을 하나도 읽지 못함");
++    return [];
++  }
++  return buildIncomeThresholds(rows, "it-accessible", "주거약자용 주택(22쪽) 전용.");
++}
++
++/**
++ * 일반공급 소득·자산기준(20쪽) — 이 문서에서 가장 복잡한 표. "대분류"가
++ * "신혼부부,한부모가족"인 행은 다시 "소분류"(한부모가족 전용/그 외)로 나뉘고,
++ * "그 외" 쪽만 맞벌이(①신혼맞벌이) 축이 있다. "대분류"가 그 외 모든 계층(청년·
++ * 고령자·일반)인 행은 맞벌이 축이 없다. 대분류+소분류 조합별로 별도
++ * IncomeThresholdTable 묶음을 만들어 반환하며, 호출부가 트랙 성격에 맞는 묶음을
++ * 골라 쓴다.
++ */
++function parseGeneralIncomeThresholds(
++  pdf: PdfExtraction,
++  warnings: ParseWarnings,
++): { newlywedOther: IncomeThresholdTable[]; newlywedSingleParent: IncomeThresholdTable[]; everyoneElse: IncomeThresholdTable[] } {
++  const page = findPage(pdf, /일반공급[\s\S]{0,40}?신청가능\s*소득[ㆍ·]자산기준/);
++  const table = page?.tables.find((t) => t.some((row) => row.some((c) => c != null && /①신혼/.test(norm(c)))));
++  if (!table) {
++    warnings.push("일반공급 소득·자산기준표(20쪽)를 찾지 못함 — 일반공급 트랙(청년/고령자/일반/신혼부부·한부모가족)의 소득 판정을 하지 못함");
++    return { newlywedOther: [], newlywedSingleParent: [], everyoneElse: [] };
++  }
++  const majorColIdx = 0;
++  const minorColIdx = 1;
++  const dualColIdx = 2;
++  const householdColIdx = 3;
++  const newbornColIdx = 4;
++  const percentColIdx = 5;
++
++  const headerRowIdx = table.findIndex((row) => row.some((c) => c != null && /①신혼/.test(norm(c))));
++  const filled = forwardFill(table.slice(headerRowIdx + 1), [majorColIdx, minorColIdx, dualColIdx, householdColIdx]);
++
++  const newlywedOtherRows: IncomeRow[] = [];
++  const newlywedSingleParentRows: IncomeRow[] = [];
++  const everyoneElseRows: IncomeRow[] = [];
++
++  for (const row of filled) {
++    const household = parseCountBucket(row[householdColIdx]);
++    const newborn = parseCountBucket(row[newbornColIdx]);
++    const percent = parsePercentCell(row[percentColIdx]);
++    if (!household || !newborn || percent == null) continue;
++    const major = norm(row[majorColIdx]);
++    const minor = norm(row[minorColIdx]);
++    const dualCell = norm(row[dualColIdx]);
++    const dualIncome = dualCell === "○" ? true : dualCell === "×" ? false : undefined;
++    const entry: IncomeRow = { household, newborn, percent, dualIncome };
++    // 실측 주의: "신혼부부, 한부모가족을 제외한 모든 계층" 대분류 라벨도 문자열
++    // 안에 "신혼부부"를 포함하고 있어(제외 대상 이름을 나열하는 문구라서)
++    // includes("신혼부부")만으로 분기하면 이 라벨이 신혼부부 그룹으로 잘못
++    // 섞인다 — "제외" 포함 여부를 먼저 확인해 걸러낸다.
++    if (major.includes("제외")) everyoneElseRows.push(entry);
++    else if (major.includes("신혼부부") && minor.includes("6세")) newlywedSingleParentRows.push(entry);
++    else if (major.includes("신혼부부")) newlywedOtherRows.push(entry);
++    else everyoneElseRows.push(entry);
++  }
++
++  if (newlywedOtherRows.length === 0 && newlywedSingleParentRows.length === 0 && everyoneElseRows.length === 0) {
++    warnings.push("일반공급 소득·자산기준표를 찾았으나 데이터 행을 하나도 읽지 못함");
++  }
++
++  return {
++    newlywedOther: buildIncomeThresholds(newlywedOtherRows, "it-general-newlywed", "일반공급 신혼부부·한부모가족(6세 이하 자녀 한부모가족 제외, 20쪽) 전용. 맞벌이 여부에 따라 +30%p 차등."),
++    newlywedSingleParent: buildIncomeThresholds(newlywedSingleParentRows, "it-general-singleparent", "일반공급 6세 이하 자녀를 둔 한부모가족(20쪽) 전용."),
++    everyoneElse: buildIncomeThresholds(everyoneElseRows, "it-general-other", "일반공급 청년·고령자·일반(신혼부부·한부모가족 제외, 20쪽) 공통."),
++  };
++}
++
++// ── 배점표(우선공급·주거약자용) ──────────────────────────────────
++
++/**
++ * "공사 통합공공임대주택에 과거 계약사실이 있는 경우" 감점 항목. 우선공급(29쪽)·
++ * 주거약자용(30쪽) 배점표 둘 다 문구가 동일해 하나로 공유한다. SH 51차의
++ * si-penalty-recontract(program.ts 코멘트 참고)와 같은 설계: hasHistory가
++ * false면 엔진이 자동으로 not-applicable(무감점) 처리한다.
++ */
++function buildRecontractPenalty(text: string, warnings: ParseWarnings): ScoreItem | undefined {
++  const flat = text.replace(/\s+/g, "");
++  const ok = /최근1년이내에계약한사실이있는경우\(-5점\)/.test(flat) && /최근3년이내에계약한사실이있는경우\(-3점\)/.test(flat);
++  if (!ok) {
++    warnings.push("'공사 통합공공임대주택에 과거 계약사실이 있는 경우' 감점 문구를 찾지 못함 — 감점 항목을 배점표에 반영하지 못함");
++    return undefined;
++  }
++  return {
++    id: "si-penalty-recontract",
++    criterion: "공사 통합공공임대주택 과거 계약사실(입주자모집공고일 기준)",
++    unit: "years",
++    metric: { type: "prior-contract-elapsed-years" },
++    tiers: [
++      { minValue: 0, points: -5, label: "최근 1년 이내 계약사실이 있는 경우" },
++      { minValue: 1, points: -3, label: "1년 초과 3년 이내 계약사실이 있는 경우" },
++      { minValue: 3, points: 0, label: "3년 초과(감점 없음)" },
++    ],
++    note: "갱신계약은 제외하며, 출산·노부모부양·사망 등 가구원수 변동으로 다른 면적으로 재신청하는 경우 감점을 배제한다(29~30쪽) — 이 예외는 현재 엔진이 자동 판정하지 못하고 note로만 남긴다.",
++  };
++}
++
++function simpleScoreItem(row: Row, id: string, criterion: string, unit: ScoreItem["unit"], metric: ScoreItem["metric"], pointCols: number[]): ScoreItem | undefined {
++  const tiers: ScoreTier[] = [];
++  const pointsByCol = [3, 2, 1, 0];
++  pointCols.forEach((colIdx, i) => {
++    const label = row[colIdx];
++    if (label == null) return;
++    tiers.push({ minValue: tierMinValueFromLabel(label), points: pointsByCol[i], label: label.replace(/\s+/g, " ").trim() });
++  });
++  if (tiers.length !== 4) return undefined;
++  return { id, criterion, unit, metric, tiers };
++}
++
++/** 우선공급 배점표(29쪽). "해당 세대 월평균소득" 항목은 의도적으로 제외(파일 상단 코멘트 참고). */
++function parsePriorityScoreRubric(pdf: PdfExtraction, warnings: ParseWarnings): ScoreRubric | undefined {
++  const page = findPage(pdf, /해당\s*지역\([가-힣]+\)\s*연속\s*거주기간/);
++  const table = page?.tables.find((t) => t.some((row) => row.some((c) => c != null && /주택청약종합저축납입횟수/.test(norm(c)))));
++  if (!table) {
++    warnings.push("우선공급 배점표(29쪽)를 찾지 못함 — 우선공급 트랙의 배점 계산을 하지 못함");
++    return undefined;
++  }
++
++  const findRow = (re: RegExp) => table.find((row) => row[0] != null && re.test(norm(row[0])));
++  const dependentsRow = findRow(/^.부양가족수/);
++  const residencyRow = findRow(/^.해당지역/);
++  const minorRow = findRow(/^.미성년자녀수/);
++  const savingsRow = findRow(/^.주택청약종합저축납입횟수/);
++
++  const items: ScoreItem[] = [];
++  if (dependentsRow) {
++    const item = simpleScoreItem(dependentsRow, "si-priority-dependents", "부양가족 수(신청자 본인 제외, 태아포함)", "count", { type: "dependents-count" }, [3, 4, 5, 6]);
++    if (item) items.push(item);
++  }
++  if (residencyRow) {
++    const item = simpleScoreItem(residencyRow, "si-priority-residency", "해당 지역(횡성군) 연속 거주기간", "years", { type: "regional-residency-years" }, [3, 4, 5, 6]);
++    if (item) items.push(item);
++  }
++  if (minorRow) {
++    const item = simpleScoreItem(minorRow, "si-priority-minor-children", "미성년자녀수(19세 미만, 태아포함)", "count", { type: "minor-children-count" }, [3, 4, 5, 6]);
++    if (item) items.push(item);
++  }
++  if (savingsRow) {
++    const item = simpleScoreItem(savingsRow, "si-priority-savings", "주택청약종합저축 납입횟수", "installments", { type: "savings-installments" }, [3, 4, 5, 6]);
++    if (item) items.push(item);
++  }
++  if (items.length < 4) {
++    warnings.push(`우선공급 배점표에서 4개 계산가능 항목(부양가족수/거주기간/미성년자녀수/납입횟수) 중 ${items.length}개만 파싱됨`);
++  }
++
++  const penalty = buildRecontractPenalty(allText(pdf), warnings);
++
++  return {
++    id: "sr-priority",
++    // 실측 주의: custom 조건은 evaluateCondition이 항상 "needs-review"만
++    // 반환해서(never "pass") appliesWhen 매칭에 못 쓴다 — pickApplicableRubric은
++    // appliesWhen의 모든 조건이 "pass"여야 매칭시키기 때문에, custom을 넣으면
++    // 이 rubric이 어떤 프로필에도 절대 선택되지 않는 조용한 버그가 된다. 이
++    // 문서는 일반공급에 배점표 자체가 없어(5절) "일반공급 신청자에게는 이
++    // 배점표가 안 나가야 한다"가 실제로 중요하므로, ScoringContext.
++    // desiredSupplyMethod(신규 추가)로 판정 가능한 supply-method 조건을 쓴다.
++    appliesWhen: [{ type: "supply-method", value: "우선공급" }],
++    items,
++    penalties: penalty ? [penalty] : undefined,
++    note:
++      "5개 항목 중 '해당 세대 월평균소득(출산자녀수별 구간 상이)' 항목은 이 엔진이 계산하지 못해 제외했다 — " +
++      "이 rubric의 total은 최대 12점(4항목×3점)까지만 계산하며, 원문 만점(소득 항목 포함 시 15점)과 다르다. mod04 문서 참고.",
++  };
++}
++
++/** 주거약자용 주택 배점표(30쪽). "장애정도"·"사회취약계층" 항목은 UserProfile.SpecialCategory와 값이 1:1로 일치해 인코딩한다. */
++function parseAccessibleScoreRubric(pdf: PdfExtraction, warnings: ParseWarnings): ScoreRubric | undefined {
++  const page = findPage(pdf, /사회취약계층\s*\(3점\)/);
++  const table = page?.tables.find((t) => t.some((row) => row.some((c) => c != null && /사회취약계층\(3점\)/.test(norm(c)))));
++  if (!table) {
++    warnings.push("주거약자용 주택 배점표(30쪽)를 찾지 못함 — 주거약자용 트랙의 배점 계산을 하지 못함");
++    return undefined;
++  }
++
++  const findRow = (re: RegExp) => table.find((row) => row[0] != null && re.test(norm(row[0])));
++  const dependentsRow = findRow(/^.부양가족수/);
++  const residencyRow = findRow(/^.해당지역/);
++  const disabilityRow = findRow(/^.장애정도/);
++
++  const items: ScoreItem[] = [];
++  if (dependentsRow) {
++    const item = simpleScoreItem(dependentsRow, "si-accessible-dependents", "부양가족 수(신청자 본인 제외, 태아포함)", "count", { type: "dependents-count" }, [1, 2, 3, 4]);
++    if (item) items.push(item);
++  }
++  if (residencyRow) {
++    const item = simpleScoreItem(residencyRow, "si-accessible-residency", "해당 지역(횡성군) 연속 거주기간", "years", { type: "regional-residency-years" }, [1, 2, 3, 4]);
++    if (item) items.push(item);
++  }
++  if (disabilityRow) {
++    // 열 구성이 3점/2점/1점/0점이지만 2점·0점 칸은 "-"(해당 없음)이라 3점·1점 두
++    // 구간만 실제로 쓰인다(실측, 30쪽 표). matchesAnyOf는 UserProfile.SpecialCategory의
++    // 기존 값("장애정도심함"/"장애정도심하지않음")과 정확히 대응한다.
++    items.push({
++      id: "si-accessible-disability",
++      criterion: "장애정도",
++      unit: "custom",
++      metric: { type: "special-category-match" },
++      tiers: [
++        { minValue: 0, points: 3, matchesAnyOf: ["장애정도심함"] },
++        { minValue: 0, points: 1, matchesAnyOf: ["장애정도심하지않음"] },
++      ],
++      note: "「장애인복지법 시행규칙」[별표1] 장애의 정도 구분(46~48쪽) 기준.",
++    });
++  } else {
++    warnings.push("주거약자용 주택 배점표에서 '장애정도' 행을 찾지 못함");
++  }
++
++  items.push({
++    id: "si-accessible-vulnerable",
++    criterion: "사회취약계층(생계·의료급여수급자 또는 차상위계층)",
++    unit: "custom",
++    metric: { type: "special-category-match" },
++    tiers: [{ minValue: 0, points: 3, matchesAnyOf: ["생계급여수급자", "의료급여수급자", "차상위계층"] }],
++    note: "수급자증명서 등 제출자에 한해 인정(30쪽).",
++  });
++
++  const penalty = buildRecontractPenalty(allText(pdf), warnings);
++
++  return {
++    id: "sr-accessible",
++    appliesWhen: [{ type: "household-status", value: "주거약자형대상" }],
++    items,
++    penalties: penalty ? [penalty] : undefined,
++  };
++}
++
++// ── 입주자격 구분별 트랙 ─────────────────────────────────────────
++
++interface CategoryDef {
++  key: string;
++  label: string;
++  page: string;
++  incomeGroup: "priority" | "general-other" | "general-newlywed-other" | "general-newlywed-singleparent" | "accessible";
++  description: string;
++}
++
++/**
++ * 실측(3~22쪽): 우선공급 11종(철거민등/국가유공자등/장기복무제대군인/북한이탈주민등/
++ * 다자녀가구등/장애인/비주택거주자등/급여수급자등/청년/신혼부부등/고령자) +
++ * 일반공급(청년/고령자/신혼부부·한부모가족/일반) + 주거약자용 = 16개 트랙.
++ * 각 카테고리의 세부 법령 근거(㉮㉯㉰…)는 매우 길고 기관추천·소명서류 요건이
++ * 섞여 있어 RuleCondition으로 분해하지 않고 custom(요약) + 원문 페이지로만
++ * 남긴다 — mod01 원칙(확신 없는 자동 추론보다 사람 확인)을 그대로 따른 것.
++ */
++const PRIORITY_CATEGORIES: CategoryDef[] = [
++  { key: "철거민등", label: "우선공급 - 철거민 등", page: "16쪽", incomeGroup: "priority", description: "공공주택사업·재개발·도시계획시설사업 등으로 철거되는 주택의 소유자·세입자 등(㉮~㉷, 16쪽). 세부 사유별로 소득·자산·무주택 요건 일부가 면제될 수 있음(원문 확인 필요)." },
++  { key: "국가유공자등", label: "우선공급 - 국가유공자 등", page: "17쪽", incomeGroup: "priority", description: "국가유공자·보훈보상대상자·5·18민주유공자 등으로 국가보훈부장관이 입주 필요를 인정한 사람(17쪽). 국가보훈부 추천 필요." },
++  { key: "장기복무제대군인", label: "우선공급 - 장기복무 제대군인", page: "17쪽", incomeGroup: "priority", description: "「제대군인지원에 관한 법률」상 장기복무 제대군인으로 국가보훈부장관이 입주 필요를 인정한 사람(17쪽). 국가보훈부 추천 필요." },
++  { key: "북한이탈주민등", label: "우선공급 - 북한이탈주민 등", page: "17~18쪽", incomeGroup: "priority", description: "북한이탈주민·납북피해자·중소기업근로자·비정규직근로자·가정폭력/성폭력피해자·아동위탁가정·범죄피해자·탄광근로자·파독근로자·영구임대 퇴거자·일본군위안부피해자·소년소녀가정·해외거주재외동포·등록포로 등(17~18쪽, 세부 사유별 소관기관 상이)." },
++  { key: "다자녀가구등", label: "우선공급 - 다자녀가구 등", page: "18쪽", incomeGroup: "priority", description: "미성년자녀 2명 이상, 65세 이상 직계존속 1년 이상 부양자, 지원대상 한부모가족 등(18쪽)." },
++  { key: "장애인", label: "우선공급 - 장애인", page: "18쪽", incomeGroup: "priority", description: "「장애인복지법」 제32조에 따라 장애인등록증이 발급된 사람(지적·정신·심한 뇌병변장애인은 배우자 포함, 18쪽)." },
++  { key: "비주택거주자등", label: "우선공급 - 비주택거주자 등", page: "18쪽", incomeGroup: "priority", description: "비닐간이공작물·쪽방·고시원·노숙인시설 등 거주자, 최저주거기준 미달 거주자, 무허가건축물 세입자 등(18쪽, 관할 시장·군수·구청장 추천 필요)." },
++  { key: "급여수급자등", label: "우선공급 - 기초생활보장제도 급여수급자 등", page: "19쪽", incomeGroup: "priority", description: "「국민기초생활 보장법」상 생계급여·의료급여·주거급여 수급권자 또는 수급자(19쪽)." },
++  { key: "청년-우선", label: "우선공급 - 청년", page: "19쪽", incomeGroup: "priority", description: "18~39세 미혼자(1986.08.29.~2008.08.28. 출생) 또는 아동복지시설·청소년복지시설 퇴소 5년 이내인 사람(19쪽). 소득·자산은 신청자 본인만 검증(세대주인 경우 세대 전체)." },
++  { key: "신혼부부등-우선", label: "우선공급 - 신혼부부·한부모가족", page: "19쪽", incomeGroup: "priority", description: "혼인기간 7년 이내, 예비신혼부부, 6세 이하 자녀를 둔 혼인가구·한부모가족(19쪽)." },
++  { key: "고령자-우선", label: "우선공급 - 고령자", page: "19쪽", incomeGroup: "priority", description: "65세 이상(1961.08.28. 이전 출생, 19쪽)." },
++];
++
++const GENERAL_CATEGORIES: CategoryDef[] = [
++  { key: "청년-일반", label: "일반공급 - 청년", page: "21쪽", incomeGroup: "general-other", description: "18~39세 미혼자(21쪽). 소득·자산은 신청자 본인만 검증(세대주인 경우 세대 전체)." },
++  { key: "고령자-일반", label: "일반공급 - 고령자", page: "21쪽", incomeGroup: "general-other", description: "65세 이상(21쪽)." },
++  { key: "일반", label: "일반공급 - 일반", page: "21쪽", incomeGroup: "general-other", description: "위 어느 계층에도 속하지 않는 무주택세대구성원(21쪽)." },
++  { key: "신혼부부등-일반-그외", label: "일반공급 - 신혼부부·한부모가족(6세 이하 자녀 둔 한부모가족 제외)", page: "20~21쪽", incomeGroup: "general-newlywed-other", description: "혼인기간 7년 이내, 예비신혼부부, 6세 이하 자녀를 둔 혼인가구(21쪽). 맞벌이(부부 모두 소득 있음)면 소득기준 +30%p." },
++  { key: "한부모가족-일반", label: "일반공급 - 6세 이하 자녀를 둔 한부모가족", page: "20~21쪽", incomeGroup: "general-newlywed-singleparent", description: "이혼·사별 등으로 6세 이하 자녀(2019.08.29. 이후 출생)를 둔 한부모가족(21쪽). 맞벌이 우대 미적용." },
++];
++
++function buildTrack(def: CategoryDef, incomeIds: string[], assetId: string | undefined, warnings: ParseWarnings): EligibilityTrack {
++  if (incomeIds.length === 0) {
++    warnings.push(`[${def.label}] 적용할 소득기준표를 찾지 못해 이 트랙은 소득 판정이 unknown으로 남는다.`);
++  }
++  const conditions: RuleCondition[] = [
++    { type: "household-status", value: "무주택세대구성원" },
++    { type: "custom", description: def.description },
++  ];
++  return {
++    id: `et-${def.key}`,
++    label: def.label,
++    rank: 1,
++    conditions,
++    incomeThresholdIds: incomeIds,
++    assetThresholdId: assetId,
++    note: `원문 ${def.page} 참고. rank는 이 문서에 순위(1~4순위) 개념이 없어 placeholder로 1을 둔다 — 실제 경쟁 시 선정순서는 8. 입주자 선정방법(29~30쪽)에 별도로 정의되며, 이 엔진은 계산하지 않는다(mod04 알려진 갭).`,
++  };
++}
++
++// ── 오케스트레이션 ───────────────────────────────────────────────
++
++export function parseIntegratedPublicRentalNotice(pdf: PdfExtraction): ParsedPublicRentalNotice {
++  const warnings: ParseWarnings = [];
++  const meta = parseMetadata(pdf, warnings);
++  const medianIncomeTable = parseMedianIncomeTable(pdf, warnings);
++  const assetThreshold = parseAssetThreshold(pdf, warnings);
++  const priorityIncome = parsePriorityIncomeThresholds(pdf, warnings);
++  const accessibleIncome = parseAccessibleIncomeThresholds(pdf, warnings);
++  const generalIncome = parseGeneralIncomeThresholds(pdf, warnings);
++  const priorityRubric = parsePriorityScoreRubric(pdf, warnings);
++  const accessibleRubric = parseAccessibleScoreRubric(pdf, warnings);
++
++  const incomeGroupIds: Record<CategoryDef["incomeGroup"], string[]> = {
++    priority: priorityIncome.map((t) => t.id),
++    "general-other": generalIncome.everyoneElse.map((t) => t.id),
++    "general-newlywed-other": generalIncome.newlywedOther.map((t) => t.id),
++    "general-newlywed-singleparent": generalIncome.newlywedSingleParent.map((t) => t.id),
++    accessible: accessibleIncome.map((t) => t.id),
++  };
++
++  const eligibilityTracks: EligibilityTrack[] = [
++    ...PRIORITY_CATEGORIES.map((def) => buildTrack(def, incomeGroupIds[def.incomeGroup], assetThreshold?.id, warnings)),
++    ...GENERAL_CATEGORIES.map((def) => buildTrack(def, incomeGroupIds[def.incomeGroup], assetThreshold?.id, warnings)),
++    {
++      id: "et-주거약자용",
++      label: "주거약자용 주택",
++      rank: 1,
++      conditions: [
++        { type: "household-status", value: "주거약자형대상" },
++        { type: "household-status", value: "무주택세대구성원" },
++        { type: "custom", description: "고령자(65세 이상)·장애인·상이등급 1~7급 국가유공자 등(22쪽)." },
++      ],
++      incomeThresholdIds: incomeGroupIds.accessible,
++      assetThresholdId: assetThreshold?.id,
++      note: "원문 22쪽 참고.",
++    },
++  ];
++
++  const tieBreakers: TieBreaker[] = [
++    {
++      type: "custom",
++      description:
++        "이 엔진이 계산하지 않는 다단계 선정절차(원문 29~30쪽 요약): 우선공급은 ①2세 미만 자녀 있는 신청자 → ②배점 합계 → ③추첨 순(장애인은 5단계). " +
++        "주거약자용은 ①배점 합계 → ②추첨. 일반공급은 신생아 우선추첨(2세 미만 자녀) → 잔여 추첨(소득구간별 법정비율 준수). " +
++        "이 앱은 '내 배점 합계'까지만 보여주고 '당첨권 여부'는 계산하지 않는다.",
++    },
++    { type: "random-lottery" },
++  ];
++
++  const program: HousingProgram = {
++    id: `lh-integrated-rental-${meta.housingManagementNumber ?? "unknown"}`,
++    agency: meta.agency ?? "미확인 — 이 문서에서 사업주체를 자동으로 인식하지 못함(원문 확인 필요)",
++    title: meta.titleLine ?? "통합공공임대주택 입주자 모집공고(제목 미확인)",
++    noticeDate: meta.noticeDate ?? "unknown",
++    supplyType: "통합공공임대주택",
++    // 실측: 이 문서엔 "1~4순위" 개념이 없고, 우선공급/주거약자용은 "카테고리 우선
++    // 그룹(예: 2세미만 자녀) → 배점 → 추첨" 순, 일반공급은 배점표 자체가 없다
++    // (신생아 우선추첨 → 잔여 추첨). 기존 4종 kind 중 어느 것도 정확히 맞지
++    // 않지만, "일부 우선 그룹이 먼저 정해지고 그 안에서 배점으로 가른다"는 점이
++    // SH의 priority-tier+score와 가장 가깝다고 판단했다(rankingModel은 어느
++    // engine 코드도 소비하지 않는 서술용 필드라 계산 위험은 없다 — mod04 문서 참고).
++    rankingModel: { kind: "priority-tier+score" },
++    incomeThresholds: [...priorityIncome, ...accessibleIncome, ...generalIncome.everyoneElse, ...generalIncome.newlywedOther, ...generalIncome.newlywedSingleParent],
++    assetThresholds: assetThreshold ? [assetThreshold] : [],
++    eligibilityTracks,
++    scoreRubrics: [priorityRubric, accessibleRubric].filter((r): r is ScoreRubric => !!r),
++    tieBreakers,
++    verifiedBy: "rule-parsed",
++    parseWarnings: warnings,
++    sourceNote:
++      "이 프로그램 데이터는 '자격 판정(신청 가능 여부)'과 '배점 계산(부양가족수·거주기간·미성년자녀수·납입횟수 4항목, 최대 12점)'까지만 다룬다. " +
++      "소득연계형 임대료(35~90%, 당첨 후 실제 부담액) 및 다단계 선정절차(당첨권 여부)는 이 스키마의 범위 밖이다 — docs/mod04-public-rental-housing-format.md 참고.",
++  };
++
++  return { program, medianIncomeTable, warnings };
++}
+diff --git a/src/scripts/parse-test-public-rental.ts b/src/scripts/parse-test-public-rental.ts
+new file mode 100644
+index 0000000..02b688b
+--- /dev/null
++++ b/src/scripts/parse-test-public-rental.ts
+@@ -0,0 +1,45 @@
++import fs from "node:fs";
++import { detectIntegratedPublicRentalNotice, parseIntegratedPublicRentalNotice } from "../parser/applyhome-public-rental";
++import type { PdfExtraction } from "../parser/types";
++
++function run(label: string, jsonPath: string) {
++  console.log(`\n=== ${label} (${jsonPath}) ===`);
++  const pdf: PdfExtraction = JSON.parse(fs.readFileSync(jsonPath, "utf-8"));
++  console.log("detect:", detectIntegratedPublicRentalNotice(pdf));
++  const { program, medianIncomeTable, warnings } = parseIntegratedPublicRentalNotice(pdf);
++
++  console.log(`id=${program.id} title="${program.title}" noticeDate=${program.noticeDate} agency=${program.agency}`);
++  console.log(`\neligibilityTracks (${program.eligibilityTracks.length}개):`);
++  for (const t of program.eligibilityTracks) {
++    console.log(`  [${t.id}] ${t.label} income=${t.incomeThresholdIds?.join(",") || "(none)"} asset=${t.assetThresholdId}`);
++  }
++  console.log(`\nincomeThresholds (${program.incomeThresholds.length}개):`);
++  for (const it of program.incomeThresholds) {
++    console.log(`  [${it.id}] ${it.percentOfMedianIncome}% appliesWhen=${JSON.stringify(it.appliesWhen)} adjustments=${JSON.stringify(it.adjustments)}`);
++  }
++  console.log(`\nassetThresholds:`, JSON.stringify(program.assetThresholds, null, 2));
++  console.log(`\nscoreRubrics 요약:`);
++  for (const r of program.scoreRubrics) {
++    console.log(`  [${r.id}] items=${r.items.length} penalties=${r.penalties?.length ?? 0}`);
++    for (const item of r.items) {
++      console.log(`    - ${item.criterion} (${item.metric.type}): ${item.tiers.map((t) => `${t.points}=${t.label ?? t.matchesAnyOf}`).join(" / ")}`);
++    }
++    for (const p of r.penalties ?? []) {
++      console.log(`    [penalty] ${p.criterion}: ${p.tiers.map((t) => `${t.points}=${t.label}`).join(" / ")}`);
++    }
++  }
++
++  if (medianIncomeTable) {
++    const byPercent = medianIncomeTable.byPercent;
++    console.log(`\nmedianIncomeTable: %구간 ${Object.keys(byPercent).length}개 —`, Object.keys(byPercent).sort((a, b) => +a - +b).join(","));
++    console.log(`  100% 행:`, byPercent[100]);
++    console.log(`  200% 행:`, byPercent[200]);
++  } else {
++    console.log("\nmedianIncomeTable: undefined");
++  }
++
++  console.log(`\nwarnings (${warnings.length}):`);
++  for (const w of warnings) console.log(`  - ${w}`);
++}
++
++run("강원횡성 통합공공임대", process.argv[2]);
+diff --git a/src/types/profile.ts b/src/types/profile.ts
+index 7345ffb..b1b5a31 100644
+--- a/src/types/profile.ts
++++ b/src/types/profile.ts
+@@ -118,6 +118,15 @@ export interface ScoringDetail {
+   birthDate?: string;
+   /** 서울특별시 최종 전입일. YYYY-MM-DD. si-residency(연속거주기간) 산출용. */
+   seoulLastMoveInDate?: string;
++  /**
++   * 실측 추가(mod04, 강원횡성 통합공공임대주택 29~30쪽): "해당 지역(횡성군)
++   * 연속 거주기간" 배점 항목은 서울이 아닌 임의의 시·군·자치구 거주기간을 묻는다
++   * (regional-residency-years 메트릭은 mod02에서 타입만 추가되고 계산 로직은
++   * "미구현" 상태였음 — scoring.ts 참고). seoulLastMoveInDate와 별도 필드로
++   * 분리한 이유도 동일: 공고문마다 "해당 지역"이 달라 하나로 겹쳐 쓰면 오해의
++   * 소지가 있다.
++   */
++  regionLastMoveInDate?: string;
+   homelessPeriodBasis?: HomelessPeriodBasis;
+   /** 부양가족수(태아 포함, 신청자 본인 제외) — BaseProfile.householdSize와는
+    *  다른 개념이라 별도 필드로 분리했다(세대원 수 vs 배점용 부양가족 수). */
+diff --git a/src/types/program.ts b/src/types/program.ts
+index e0310e8..f5d9843 100644
+--- a/src/types/program.ts
++++ b/src/types/program.ts
+@@ -37,6 +37,17 @@ export type RuleCondition =
+   | { type: "supply-method"; value: string } // 예: "공사건설형" | "매입형" | "우선공급"
+   | { type: "applicant-rank"; value: number }
+   | { type: "dual-income"; value: boolean }
++  /**
++   * 실측 추가(mod04, 강원횡성 통합공공임대주택): 이 문서는 소득기준 % 자체가
++   * "1인가구 120%, 2인가구 110%, 3인이상가구 100%"처럼 세대원수 구간별로 아예
++   * 다른 기준표를 쓴다(SH·청약홈 APT는 세대원수를 소득기준표 조회 시 자동으로
++   * 쓰긴 하지만 — MedianIncomeTable.byPercent가 가구원수별 금액을 이미 담고
++   * 있음 — "적용할 percentOfMedianIncome 자체"가 세대원수에 따라 달라지는
++   * 경우는 처음이라 이 조건이 필요했다). IncomeThresholdTable.appliesWhen에서
++   * 후보 표를 좁히는 용도로만 쓴다 — eligibility.ts의
++   * pickApplicableIncomeThreshold가 dual-income과 같은 방식으로 narrowing한다.
++   */
++  | { type: "household-size"; min?: number; max?: number }
+   | { type: "residency"; region: string; minYears?: number }
+   | {
+       type: "savings-account";
+@@ -166,7 +177,17 @@ export type RankingModel =
+    * 추첨으로 무순위(사후) 당첨자 선정"). 기존 세 종류 중 어디에도 억지로 끼워
+    * 맞추면 "순위가 있다"는 잘못된 인상을 주므로 별도 kind를 추가했다.
+    */
+-  | { kind: "lottery" };
++  | { kind: "lottery" }
++  /**
++   * 실측 추가(mod02, 울산다운2 A-9블록 신혼희망타운 추가 입주자모집공고, LH):
++   * "무작위 추첨"이 아니라 "선착순 동호지정" — 자격 충족자가 계약 창구에 방문한
++   * 순서대로(먼저 온 사람부터) 동·호수를 지정받고, 잔여세대가 소진되면 마감된다.
++   * "lottery"(추첨, 도착 순서와 무관하게 무작위 선정)와는 선정 메커니즘 자체가
++   * 다르다 — 추첨이면 늦게 신청해도 당첨 확률이 같지만, 선착순은 먼저 신청한
++   * 사람이 그냥 배정받는다. 기존 kind를 재해석해 쓰면 사용자에게 "추첨이니 운에
++   * 달렸다"는 잘못된 인상을 줄 위험이 있어 별도 kind로 분리했다(표본 1건).
++   */
++  | { kind: "first-come-first-served" };
+ 
+ /**
+  * 알게 된 것(Step 1에서 발견, Step 5에서 부분 해결):
+-- 
+2.43.0
+
