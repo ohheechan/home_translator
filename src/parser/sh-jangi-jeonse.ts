@@ -43,7 +43,10 @@ export interface ParsedShJangiJeonse {
 function parseMetadata(pdf: PdfExtraction, warnings: ParseWarnings) {
   const text = allText(pdf);
 
-  const roundMatch = text.match(/제\s*(\d+)\s*차\s*장기전세주택/);
+  // "장기전세주택2(미리내집)"처럼 뒤에 숫자가 바로 붙는 건 이 파서가 다루는
+  // "장기전세주택(1)"과 다른 상품(별도 회차 체계)이므로 매치하면 안 된다 —
+  // 부정형 lookahead로 걸러낸다(제8차 장기전세주택2 오탐 버그, docs 참고).
+  const roundMatch = text.match(/제\s*(\d+)\s*차\s*장기전세주택(?!\s*\d)/);
   const round = roundMatch ? parseInt(roundMatch[1], 10) : undefined;
   if (round == null) warnings.push("공고 회차(제N차)를 찾지 못함");
 
