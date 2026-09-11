@@ -34,7 +34,10 @@ export default function Profile3({ state, update, goTo }: Props) {
         maritalStatus: maritalStatus!,
       },
     });
-    goTo("result");
+    // Tier C 문서에서 TierC.tsx의 "AI로 분석해보기" 버튼을 눌러 여기까지 온 경우에만
+    // ai-recommend로 보낸다 — Tier B는 profile1로 진입하는 경로 자체가 없어(TierB.tsx에
+    // 그런 버튼이 없음) 이 분기가 Tier A/B 기존 흐름에 영향을 주지 않는다.
+    goTo(state.doc?.tier === "C" ? "ai-recommend" : "result");
   }
 
   return (

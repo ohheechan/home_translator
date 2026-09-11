@@ -1,4 +1,4 @@
-import type { WizardState } from "../types";
+import type { Step, WizardState } from "../types";
 
 function MetadataCard({ state }: { state: WizardState }) {
   const meta = state.doc?.genericMetadata;
@@ -31,7 +31,15 @@ function MetadataCard({ state }: { state: WizardState }) {
   );
 }
 
-export default function TierC({ state, onRestart }: { state: WizardState; onRestart: () => void }) {
+export default function TierC({
+  state,
+  goTo,
+  onRestart,
+}: {
+  state: WizardState;
+  goTo: (s: Step) => void;
+  onRestart: () => void;
+}) {
   return (
     <div>
       <h1>아직 지원하지 않는 공고문이에요</h1>
@@ -46,6 +54,18 @@ export default function TierC({ state, onRestart }: { state: WizardState; onRest
           이 유형(기관/상품)은 아직 자동 판정을 지원하지 않습니다. 순차적으로 반영하겠습니다.
         </p>
       </div>
+      {state.doc?.rawText && (
+        <div className="card">
+          <p style={{ margin: "0 0 6px", fontSize: 14, fontWeight: 600 }}>확정 판정은 아니지만 참고해볼 수 있어요</p>
+          <p className="hint" style={{ marginBottom: 0 }}>
+            AI가 공고문 원문을 읽고 단지·평형별로 프로필과 얼마나 맞을지 참고 의견을
+            드려요. 자동 판정이 아니라 사람이 직접 검증해야 하는 보조 정보예요.
+          </p>
+          <button className="btn btn-secondary" onClick={() => goTo("profile1")}>
+            AI로 분석해보기(참고용)
+          </button>
+        </div>
+      )}
       <button className="btn btn-primary" onClick={onRestart}>
         다른 공고문 업로드
       </button>

@@ -18,6 +18,7 @@ import { parseShJangiJeonse } from "./sh-jangi-jeonse";
 import { parseShJangiJeonse2 } from "./sh-jangi-jeonse2";
 import { classifyShJangiJeonseParse, classifyShJangiJeonse2Parse } from "./classify";
 import { extractGenericMetadata } from "./generic-metadata";
+import { buildPaginatedRawText } from "./raw-text";
 
 export interface AnalyzePdfResult {
   doc: WizardState["doc"];
@@ -64,6 +65,7 @@ export async function analyzePdfBase64(pdfBase64: string): Promise<AnalyzePdfRes
         parseWarnings: warnings,
         tierReasons: reasons,
         genericMetadata: null,
+        rawText: null,
       },
     };
   }
@@ -78,6 +80,7 @@ export async function analyzePdfBase64(pdfBase64: string): Promise<AnalyzePdfRes
         parseWarnings: warnings,
         tierReasons: reasons,
         genericMetadata: extractGenericMetadata(pdf),
+        rawText: buildPaginatedRawText(pdf),
       },
     };
   }
@@ -91,6 +94,7 @@ export async function analyzePdfBase64(pdfBase64: string): Promise<AnalyzePdfRes
       parseWarnings: warnings,
       tierReasons: reasons,
       genericMetadata: extractGenericMetadata(pdf),
+      rawText: buildPaginatedRawText(pdf),
     },
   };
 }

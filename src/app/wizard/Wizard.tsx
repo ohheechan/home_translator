@@ -14,6 +14,7 @@ import Profile2 from "./screens/Profile2";
 import Profile3 from "./screens/Profile3";
 import ScoreDetailScreen from "./screens/ScoreDetailScreen";
 import Result from "./screens/Result";
+import AIRecommend from "./screens/AIRecommend";
 
 const MAIN_FLOW_STEPS: Step[] = ["upload", "area-select", "profile1", "profile2", "profile3", "result"];
 
@@ -70,13 +71,14 @@ export default function Wizard() {
         {state.step === "home" && <Home onStart={() => goTo("upload")} />}
         {state.step === "upload" && <Upload state={state} update={update} goTo={goTo} />}
         {state.step === "tier-b" && <TierB state={state} onRestart={reset} />}
-        {state.step === "tier-c" && <TierC state={state} onRestart={reset} />}
+        {state.step === "tier-c" && <TierC state={state} goTo={goTo} onRestart={reset} />}
         {state.step === "area-select" && <AreaSelect state={state} update={update} goTo={goTo} />}
         {state.step === "profile1" && <Profile1 state={state} update={update} goTo={goTo} />}
         {state.step === "profile2" && <Profile2 state={state} update={update} goTo={goTo} />}
         {state.step === "profile3" && <Profile3 state={state} update={update} goTo={goTo} />}
         {state.step === "score-detail" && <ScoreDetailScreen state={state} update={update} goTo={goTo} />}
         {state.step === "result" && <Result state={state} goTo={goTo} onRestart={reset} />}
+        {state.step === "ai-recommend" && <AIRecommend state={state} onRestart={reset} />}
       </div>
     </>
   );

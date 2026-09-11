@@ -13,7 +13,8 @@ export type Step =
   | "profile2"
   | "profile3"
   | "score-detail"
-  | "result";
+  | "result"
+  | "ai-recommend";
 
 export interface ParsedDocument {
   tier: DocumentTier;
@@ -22,6 +23,12 @@ export interface ParsedDocument {
   parseWarnings: string[];
   tierReasons: string[];
   genericMetadata: GenericDocumentMetadata | null;
+  /**
+   * Tier B/C 문서의 페이지 마커 포함 전체 원문(raw-text.ts의 buildPaginatedRawText).
+   * ai-recommend 기능이 Gemini에게 넘기고, 사용자가 인용문을 원문과 대조하는 데 쓴다.
+   * Tier A는 이미 구조화된 program 데이터가 있어 필요 없으므로 항상 null.
+   */
+  rawText: string | null;
 }
 
 export interface WizardState {
