@@ -48,23 +48,35 @@ export default function AreaSelect({ state, update, goTo }: Props) {
     return [...set];
   }, [program]);
 
+  // 실측(SH 장기전세주택2·미리내집 파서, src/parser/sh-jangi-jeonse2.ts): 이 상품은
+  // 신청자격이 공급방식(공사건설형/매입형)으로 갈리지 않아 어떤 트랙에도
+  // "supply-method" 조건이 붙지 않는다 — supplyMethods가 항상 빈 배열이다. 기존
+  // 로직(SH 장기전세1)은 공급방식을 먼저 고르지 않으면 면적 칩 자체가 안 보였는데,
+  // 그러면 이 상품은 선택할 공급방식이 없어 위저드가 area-select 화면에서 막힌다.
+  // 그래서 "이 공고에 공급방식 구분이 아예 없으면" 그 선택 단계를 건너뛰고 바로
+  // 면적을 고르게 한다 — SH1처럼 supplyMethods가 있는 공고의 동작은 그대로다.
+  const hasSupplyMethods = supplyMethods.length > 0;
+
   const areaOptions = useMemo(() => {
-    if (!program || !supplyMethod) return [];
+    if (!program) return [];
+    if (hasSupplyMethods && !supplyMethod) return [];
     const seen = new Map<string, AreaCondition>();
     for (const t of program.eligibilityTracks) {
-      const sm = t.conditions.find((c): c is Extract<RuleCondition, { type: "supply-method" }> => c.type === "supply-method");
-      if (sm?.value !== supplyMethod) continue;
+      if (hasSupplyMethods) {
+        const sm = t.conditions.find((c): c is Extract<RuleCondition, { type: "supply-method" }> => c.type === "supply-method");
+        if (sm?.value !== supplyMethod) continue;
+      }
       const area = t.conditions.find((c): c is AreaCondition => c.type === "area-range");
       if (!area) continue;
       const key = JSON.stringify(area);
       if (!seen.has(key)) seen.set(key, area);
     }
     return [...seen.entries()];
-  }, [program, supplyMethod]);
+  }, [program, supplyMethod, hasSupplyMethods]);
 
   function handleNext() {
     const selected = areaOptions.find(([key]) => key === areaKey);
-    if (!supplyMethod || !selected) return;
+    if ((hasSupplyMethods && !supplyMethod) || !selected) return;
     update({ desiredSupplyMethod: supplyMethod, desiredAreaM2: representativeArea(selected[1]) });
     goTo("profile1");
   }
@@ -74,24 +86,28 @@ export default function AreaSelect({ state, update, goTo }: Props) {
       <h1>어떤 유형을 희망하세요?</h1>
       <p className="lead">공급방식과 희망 면적에 따라 신청 가능한 순위와 기준이 달라져요.</p>
       <div className="card">
-        <label>공급방식</label>
-        <div className="chips">
-          {supplyMethods.map((sm) => (
-            <button
-              key={sm}
-              type="button"
-              className={`chip ${supplyMethod === sm ? "selected" : ""}`}
-              onClick={() => {
-                setSupplyMethod(sm);
-                setAreaKey(undefined);
-              }}
-            >
-              {sm}
-            </button>
-          ))}
-        </div>
+        {hasSupplyMethods && (
+          <>
+            <label>공급방식</label>
+            <div className="chips">
+              {supplyMethods.map((sm) => (
+                <button
+                  key={sm}
+                  type="button"
+                  className={`chip ${supplyMethod === sm ? "selected" : ""}`}
+                  onClick={() => {
+                    setSupplyMethod(sm);
+                    setAreaKey(undefined);
+                  }}
+                >
+                  {sm}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
 
-        {supplyMethod && (
+        {(!hasSupplyMethods || supplyMethod) && (
           <>
             <label>희망 면적</label>
             <div className="chips">
@@ -109,7 +125,7 @@ export default function AreaSelect({ state, update, goTo }: Props) {
           </>
         )}
       </div>
-      <button className="btn btn-primary" disabled={!supplyMethod || !areaKey} onClick={handleNext}>
+      <button className="btn btn-primary" disabled={(hasSupplyMethods && !supplyMethod) || !areaKey} onClick={handleNext}>
         다음
       </button>
     </div>

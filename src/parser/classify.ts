@@ -41,3 +41,31 @@ export function classifyShJangiJeonseParse(program: HousingProgram, _warnings: s
 
   return { tier: "A", reasons: [] };
 }
+
+/**
+ * sh-jangi-jeonse2.ts(SH "장기전세주택2(미리내집)") 전용 분류. classifyShJangiJeonseParse와
+ * 같은 A/B/C 철학이지만 "인식됨"의 기준이 다르다 — sh-jangi-jeonse2 파서의 회차탐지가
+ * 실패하면 program.id가 "sh-jangi-jeonse2-unknown"으로 채워진다(src/parser/sh-jangi-jeonse2.ts).
+ * 이 함수는 analyze-pdf.ts에서 "SH1로도 인식 안 됨" 판정이 난 뒤에만 시도된다.
+ */
+export function classifyShJangiJeonse2Parse(program: HousingProgram, _warnings: string[]): TierClassification {
+  const recognizedAsShJangiJeonse2 = program.id !== "sh-jangi-jeonse2-unknown";
+
+  if (!recognizedAsShJangiJeonse2) {
+    return {
+      tier: "C",
+      reasons: ["공고 회차(제N차 장기전세주택2)를 찾지 못해 SH 장기전세주택2(미리내집) 서식으로 인식되지 않았습니다."],
+    };
+  }
+
+  const reasons: string[] = [];
+  if (program.eligibilityTracks.length === 0) reasons.push("신청자격 트랙을 하나도 추출하지 못했습니다.");
+  if (program.incomeThresholds.length === 0) reasons.push("소득기준표를 추출하지 못했습니다.");
+  if (program.scoreRubrics.length === 0) reasons.push("배점표를 추출하지 못했습니다.");
+
+  if (reasons.length > 0) {
+    return { tier: "B", reasons };
+  }
+
+  return { tier: "A", reasons: [] };
+}

@@ -224,7 +224,8 @@ export default function Result({ state, goTo, onRestart }: Props) {
     <div>
       <h1>{program.title}</h1>
       <p className="lead">
-        희망하신 유형({state.desiredSupplyMethod} · {state.desiredAreaM2}㎡ 기준)의 순위별 신청 가능 여부예요.
+        희망하신 유형({state.desiredSupplyMethod ? `${state.desiredSupplyMethod} · ` : ""}
+        {state.desiredAreaM2}㎡ 기준)의 순위별 신청 가능 여부예요.
       </p>
 
       {evaluation.presented.length === 0 && (
