@@ -1,0 +1,41 @@
+From 2ca473cea2735d33831aff43f9d6ae1f97128828 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Sep 2026 05:35:34 +0000
+Subject: [PATCH] =?UTF-8?q?fix:=20Gemini=20responseSchema=EB=8A=94=20nulla?=
+ =?UTF-8?q?ble=20=EB=B0=B0=EC=97=B4=20type=EC=9D=84=20=EC=A7=80=EC=9B=90?=
+ =?UTF-8?q?=ED=95=98=EC=A7=80=20=EC=95=8A=EC=9D=8C?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+실제 프로덕션 호출에서 sourcePage: {type: ["integer","null"]}가 400
+"Proto field is not repeating, cannot start list" 에러를 냈다. Gemini
+REST의 responseSchema는 JSON Schema가 아니라 구글 proto 기반 Schema라
+type은 배열이 아닌 단일 enum이어야 한다 — nullable: true로 표현하도록
+수정.
+---
+ src/app/api/ai-recommend/route.ts | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/src/app/api/ai-recommend/route.ts b/src/app/api/ai-recommend/route.ts
+index c2b856c..9e31040 100644
+--- a/src/app/api/ai-recommend/route.ts
++++ b/src/app/api/ai-recommend/route.ts
+@@ -51,7 +51,13 @@ const RESPONSE_SCHEMA = {
+           },
+           reasoning: { type: "string" },
+           sourceQuote: { type: "string" },
+-          sourcePage: { type: ["integer", "null"] },
++          // Gemini REST API의 responseSchema는 JSON Schema가 아니라 구글 자체 proto
++          // 기반 Schema다(google.ai.generativelanguage.v1beta.Schema) — "type" 필드는
++          // 문자열 enum 하나만 담는 단일 필드라 ["integer","null"] 같은 배열을 주면
++          // "Proto field is not repeating, cannot start list" 400 에러가 난다(2026.9.11
++          // 실제 프로덕션 호출에서 직접 확인). nullable 값은 type은 그대로 두고 별도
++          // nullable: true 필드로 표현해야 한다.
++          sourcePage: { type: "integer", nullable: true },
+         },
+         required: ["label", "fit", "reasoning", "sourceQuote", "sourcePage"],
+       },
+-- 
+2.43.0
+
