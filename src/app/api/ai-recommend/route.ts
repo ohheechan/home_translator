@@ -51,7 +51,13 @@ const RESPONSE_SCHEMA = {
           },
           reasoning: { type: "string" },
           sourceQuote: { type: "string" },
-          sourcePage: { type: ["integer", "null"] },
+          // Gemini REST API의 responseSchema는 JSON Schema가 아니라 구글 자체 proto
+          // 기반 Schema다(google.ai.generativelanguage.v1beta.Schema) — "type" 필드는
+          // 문자열 enum 하나만 담는 단일 필드라 ["integer","null"] 같은 배열을 주면
+          // "Proto field is not repeating, cannot start list" 400 에러가 난다(2026.9.11
+          // 실제 프로덕션 호출에서 직접 확인). nullable 값은 type은 그대로 두고 별도
+          // nullable: true 필드로 표현해야 한다.
+          sourcePage: { type: "integer", nullable: true },
         },
         required: ["label", "fit", "reasoning", "sourceQuote", "sourcePage"],
       },
