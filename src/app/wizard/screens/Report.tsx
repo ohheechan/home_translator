@@ -1,0 +1,242 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import type { WizardState } from "../types";
+import type { DiagnosisReport, SupplyTypeDiagnosis, SupplyVerdict } from "../../api/diagnose/route";
+
+interface Props {
+  state: WizardState;
+  onRestart: () => void;
+}
+
+function verdictBadgeClass(v: SupplyVerdict): string {
+  if (v === "가능") return "badge-pass";
+  if (v === "불가능") return "badge-fail";
+  return "badge-warn";
+}
+
+function SupplyTypeCard({ item }: { item: SupplyTypeDiagnosis }) {
+  return (
+    <div className="card">
+      <div className="row" style={{ alignItems: "baseline", justifyContent: "space-between" }}>
+        <strong style={{ fontSize: 15 }}>
+          {item.name} <span className="hint">({item.category})</span>
+        </strong>
+        <span className={`badge ${verdictBadgeClass(item.verdict)}`}>{item.verdict}</span>
+      </div>
+      <p style={{ margin: "8px 0 10px", fontSize: 14 }}>{item.reasoning}</p>
+      {item.metRequirements.length > 0 && (
+        <div style={{ marginBottom: 8 }}>
+          <div className="hint" style={{ fontWeight: 700, marginBottom: 4 }}>
+            충족 요건
+          </div>
+          <ul style={{ paddingLeft: 18, fontSize: 13.5, margin: 0, lineHeight: 1.7 }}>
+            {item.metRequirements.map((r, i) => (
+              <li key={i}>{r}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {item.unmetRequirements.length > 0 && (
+        <div style={{ marginBottom: 8 }}>
+          <div className="hint" style={{ fontWeight: 700, marginBottom: 4, color: "var(--fail)" }}>
+            미충족 요건
+          </div>
+          <ul style={{ paddingLeft: 18, fontSize: 13.5, margin: 0, lineHeight: 1.7 }}>
+            {item.unmetRequirements.map((r, i) => (
+              <li key={i}>{r}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <blockquote
+        style={{
+          margin: 0,
+          padding: "10px 12px",
+          borderLeft: "3px solid var(--brand)",
+          background: "#f1f2ef",
+          borderRadius: "0 8px 8px 0",
+          fontSize: 13,
+          color: "var(--muted)",
+          fontStyle: "italic",
+        }}
+      >
+        &ldquo;{item.sourceQuote}&rdquo;
+        <div className="hint" style={{ marginTop: 6, fontStyle: "normal" }}>
+          원문 인용{item.sourcePage != null ? ` · ${item.sourcePage}쪽` : " · 페이지 확인 필요"}
+        </div>
+      </blockquote>
+    </div>
+  );
+}
+
+export default function Report({ state, onRestart }: Props) {
+  const [loading, setLoading] = useState(true);
+  const [result, setResult] = useState<DiagnosisReport | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    const rawText = state.notice?.rawText;
+    if (!rawText) {
+      setLoading(false);
+      setErrorMessage("분석할 공고문 원문이 없어요. 처음부터 다시 시도해주세요.");
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    setErrorMessage(null);
+    fetch("/api/diagnose", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ noticeText: rawText, profile: state.profile }),
+    })
+      .then(async (res) => {
+        const json = await res.json();
+        if (!res.ok) throw new Error(json.error ?? "진단에 실패했습니다.");
+        if (!cancelled) setResult(json as DiagnosisReport);
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) setErrorMessage(e instanceof Error ? e.message : "알 수 없는 오류가 발생했습니다.");
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const meta = state.notice?.metadata;
+
+  return (
+    <div>
+      <h1>청약 진단 리포트</h1>
+      <div className="error-box" style={{ background: "#fbf3e0", color: "var(--warn)" }}>
+        이 리포트는 AI가 공고문 원문을 바탕으로 추정한 참고용 결과이며, 확정된 자격
+        판정이 아닙니다. 아래 인용된 원문을 직접 확인하세요.
+      </div>
+
+      {meta?.title && (
+        <div className="card">
+          <div className="checklist-item">
+            <span>공고 제목</span>
+            <span style={{ textAlign: "right", maxWidth: "65%" }}>{meta.title}</span>
+          </div>
+          {meta.agencyGuess && (
+            <div className="checklist-item">
+              <span>사업주체</span>
+              <span>{meta.agencyGuess}</span>
+            </div>
+          )}
+          {meta.noticeDate && (
+            <div className="checklist-item">
+              <span>공고일</span>
+              <span>{meta.noticeDate}</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {loading && <div className="spinner-text">AI가 공고문을 읽고 진단하고 있어요… (몇십 초 걸릴 수 있어요)</div>}
+
+      {!loading && errorMessage && (
+        <div className="card">
+          <div className="error-box">{errorMessage}</div>
+          <button className="btn btn-primary" onClick={onRestart}>
+            처음으로
+          </button>
+        </div>
+      )}
+
+      {!loading && result && (
+        <>
+          <div className="card">
+            <p style={{ margin: 0, fontSize: 14 }}>{result.summary}</p>
+          </div>
+
+          <div className="card">
+            <h2>내 청약가점</h2>
+            {result.gajeom.notApplicable ? (
+              <p className="hint" style={{ margin: 0 }}>{result.gajeom.notApplicableReason}</p>
+            ) : (
+              <>
+                <div className="total-score">
+                  {result.gajeom.total}
+                  <span style={{ fontSize: 16, color: "var(--muted)", fontWeight: 500 }}> / {result.gajeom.maxTotal}점</span>
+                </div>
+                {result.gajeom.breakdown.map((b) => (
+                  <div className="score-row" key={b.label}>
+                    <span>
+                      {b.label}
+                      {b.status === "unknown" && <span className="hint"> (미입력)</span>}
+                    </span>
+                    <span className="pts">
+                      {b.points}/{b.maxPoints}
+                    </span>
+                  </div>
+                ))}
+              </>
+            )}
+            <p style={{ margin: "10px 0 0", fontSize: 13.5 }}>{result.scoreCommentary}</p>
+            <p className="hint" style={{ marginTop: 8 }}>{result.gajeom.sourceNote}</p>
+          </div>
+
+          <h2 style={{ marginTop: 20 }}>공급유형별 진단</h2>
+          {result.supplyTypes.length === 0 && (
+            <div className="card">
+              <p className="hint" style={{ margin: 0 }}>
+                이 공고문에서 프로필과 비교할 수 있는 공급유형을 확실하게 찾지 못했어요.
+                위 요약과 아래 참고사항을 확인해주세요.
+              </p>
+            </div>
+          )}
+          {result.supplyTypes.map((item, i) => (
+            <SupplyTypeCard key={i} item={item} />
+          ))}
+
+          <div className="card">
+            <h2>경쟁강도</h2>
+            <p style={{ margin: 0, fontSize: 14 }}>{result.competitionIntensity.note}</p>
+            {result.competitionIntensity.sourceQuote && (
+              <p className="hint" style={{ marginTop: 6 }}>
+                원문 인용 · {result.competitionIntensity.sourcePage != null ? `${result.competitionIntensity.sourcePage}쪽` : "페이지 확인 필요"}
+              </p>
+            )}
+          </div>
+
+          <div className="card">
+            <h2>지원 가능 전용면적·공급방식</h2>
+            <p style={{ margin: 0, fontSize: 14 }}>{result.eligibleAreaAndSupplyMethod.note}</p>
+            {result.eligibleAreaAndSupplyMethod.sourceQuote && (
+              <p className="hint" style={{ marginTop: 6 }}>
+                원문 인용 · {result.eligibleAreaAndSupplyMethod.sourcePage != null ? `${result.eligibleAreaAndSupplyMethod.sourcePage}쪽` : "페이지 확인 필요"}
+              </p>
+            )}
+          </div>
+
+          {result.caveats.length > 0 && (
+            <div className="card">
+              <h2>참고사항</h2>
+              <ul style={{ paddingLeft: 18, fontSize: 13, color: "var(--muted)", margin: 0, lineHeight: 1.8 }}>
+                {result.caveats.map((c, i) => (
+                  <li key={i}>{c}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          <p className="disclaimer">
+            이 결과는 AI가 공고문 원문을 참고해 추정한 의견일 뿐 법적 효력이 없습니다.
+            실제 신청 가능 여부와 조건은 반드시 공고문 원문과 사업주체 문의처를 통해
+            직접 확인하세요.
+          </p>
+
+          <button className="btn btn-ghost" onClick={onRestart}>
+            처음부터 다시하기
+          </button>
+        </>
+      )}
+    </div>
+  );
+}

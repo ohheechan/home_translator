@@ -1,0 +1,381 @@
+import { NextRequest, NextResponse } from "next/server";
+import type { ApplicantProfile } from "../../../types/profile";
+import { computeGajeom } from "../../../engine/gajeom";
+
+export const runtime = "nodejs";
+// Gemini flash 호출 + 공고문 전체(최대 수십 쪽) 프롬프트라 기본 서버리스 타임아웃을
+// 넘길 수 있어 명시적으로 늘려둔다.
+export const maxDuration = 30;
+
+/**
+ * "청약 진단 리포트" — 직방 '청약진단 리포트' 보도자료(2026.01.16,
+ * company.zigbang.com/newsroom/view?idx=351)에서 설명한 5가지 틀을 목표로 삼는다:
+ *   1. 공급유형 판정(일반/특별공급 중 어떤 유형이 가능한지) — supplyTypes[]
+ *   2. 점수 위치(가점 대비) — scoreCommentary (가점 자체는 engine/gajeom.ts가
+ *      서버에서 결정론적으로 계산하고, AI는 공고문에 명시된 비교 대상이 있을 때만
+ *      그걸 참고해 해설한다 — "최근 당첨자 평균"처럼 우리에게 없는 데이터는 지어내지
+ *      않는다. 이 프로젝트엔 과거 당첨자 평균 점수 데이터가 없다는 게 알려진 한계다)
+ *   3. 경쟁강도 — competitionIntensity (공고문에 실제로 적힌 경우만)
+ *   4. 유형별 충족/미충족 요건 — supplyTypes[].metRequirements/unmetRequirements
+ *   5. 지원 가능 전용면적·공급방식 — eligibleAreaAndSupplyMethod (공고문에 실제로
+ *      적힌 경우만)
+ *
+ * 안전장치(이전 ai-recommend 기능에서 그대로 가져온 핵심 원칙): AI가 내놓는 모든
+ * "원문 인용(sourceQuote)"은 서버에서 실제 추출된 원문의 부분 문자열인지 검증하고,
+ * 일치하지 않으면 그 항목은 조용히 버린다(=없었던 일로 취급) — 근거 없는 주장을
+ * 사용자에게 보여주는 것이 이 기능의 가장 위험한 실패 모드이기 때문이다.
+ */
+
+export type SupplyCategory = "일반공급" | "특별공급" | "기타";
+export type SupplyVerdict = "가능" | "불가능" | "판단 보류";
+
+export interface SupplyTypeDiagnosis {
+  name: string;
+  category: SupplyCategory;
+  verdict: SupplyVerdict;
+  reasoning: string;
+  metRequirements: string[];
+  unmetRequirements: string[];
+  sourceQuote: string;
+  sourcePage: number | null;
+}
+
+export interface CitedNote {
+  note: string;
+  sourceQuote: string;
+  sourcePage: number | null;
+}
+
+export interface GajeomSummary {
+  notApplicable: boolean;
+  notApplicableReason?: string;
+  total: number;
+  maxTotal: number;
+  hasUnknown: boolean;
+  breakdown: { label: string; points: number; maxPoints: number; status: string; note?: string }[];
+  sourceNote: string;
+}
+
+export interface DiagnosisReport {
+  summary: string;
+  gajeom: GajeomSummary;
+  scoreCommentary: string;
+  supplyTypes: SupplyTypeDiagnosis[];
+  competitionIntensity: CitedNote;
+  eligibleAreaAndSupplyMethod: CitedNote;
+  caveats: string[];
+}
+
+const MAX_NOTICE_TEXT_CHARS = 150_000;
+
+const SUPPLY_TYPE_SCHEMA = {
+  type: "object",
+  properties: {
+    name: { type: "string" },
+    category: { type: "string", enum: ["일반공급", "특별공급", "기타"] },
+    verdict: { type: "string", enum: ["가능", "불가능", "판단 보류"] },
+    reasoning: { type: "string" },
+    metRequirements: { type: "array", items: { type: "string" } },
+    unmetRequirements: { type: "array", items: { type: "string" } },
+    sourceQuote: { type: "string" },
+    // Gemini REST의 responseSchema는 JSON Schema가 아니라 구글 자체 proto 기반
+    // Schema라 "type"에 ["integer","null"] 같은 배열을 주면 400 에러가 난다(이전
+    // ai-recommend 기능에서 실제 프로덕션 호출로 확인된 버그) — nullable은 별도
+    // nullable: true 필드로 표현해야 한다.
+    sourcePage: { type: "integer", nullable: true },
+  },
+  required: ["name", "category", "verdict", "reasoning", "metRequirements", "unmetRequirements", "sourceQuote", "sourcePage"],
+} as const;
+
+const CITED_NOTE_SCHEMA = {
+  type: "object",
+  properties: {
+    note: { type: "string" },
+    sourceQuote: { type: "string" },
+    sourcePage: { type: "integer", nullable: true },
+  },
+  required: ["note", "sourceQuote", "sourcePage"],
+} as const;
+
+const RESPONSE_SCHEMA = {
+  type: "object",
+  properties: {
+    summary: { type: "string" },
+    scoreCommentary: { type: "string" },
+    supplyTypes: { type: "array", items: SUPPLY_TYPE_SCHEMA },
+    competitionIntensity: CITED_NOTE_SCHEMA,
+    eligibleAreaAndSupplyMethod: CITED_NOTE_SCHEMA,
+    caveats: { type: "array", items: { type: "string" } },
+  },
+  required: ["summary", "scoreCommentary", "supplyTypes", "competitionIntensity", "eligibleAreaAndSupplyMethod", "caveats"],
+} as const;
+
+function profileLines(p: Partial<ApplicantProfile>): string {
+  const yn = (v: boolean | undefined) => (v == null ? "미입력" : v ? "예" : "아니오");
+  const won = (v: number | undefined) => (v == null ? "미입력" : `${v.toLocaleString("ko-KR")}원`);
+  return [
+    `생년월일: ${p.birthDate ?? "미입력"}`,
+    `혼인 상태: ${p.maritalStatus ?? "미입력"}`,
+    `혼인신고일: ${p.marriageRegisteredOn ?? "미입력"}`,
+    `세대주 여부: ${yn(p.isHouseholder)}`,
+    `세대원 수: ${p.householdSize ?? "미입력"}`,
+    `주택 소유 현황: ${p.housingOwnership ?? "미입력"}`,
+    `과거 주택 소유 이력: ${yn(p.previouslyOwnedHome)}${p.homeDisposedOn ? ` (처분일 ${p.homeDisposedOn})` : ""}`,
+    `현재 거주지: ${p.residenceAddress ?? "미입력"}`,
+    `현 거주지 전입일: ${p.residenceSince ?? "미입력"}`,
+    `가구 월 소득(세전): ${won(p.householdMonthlyIncomeWon)}`,
+    `맞벌이 여부: ${yn(p.dualIncome)}`,
+    `총자산: ${won(p.totalAssetWon)}`,
+    `자동차가액: ${won(p.vehicleValueWon)}`,
+    `청약통장 종류: ${p.accountType ?? "미입력"}`,
+    `청약통장 가입일: ${p.accountJoinedOn ?? "미입력"}`,
+    `청약통장 약정 납입횟수: ${p.accountInstallments ?? "미입력"}`,
+    `부양가족수: ${p.dependentsCount ?? "미입력"}`,
+    `미성년 자녀수: ${p.minorChildrenCount ?? "미입력"}`,
+    `2023.3.28. 이후 출생 자녀수: ${p.childrenBornAfter20230328 ?? "미입력"}`,
+    `세대구성원 전원 무주택(생애최초 특공 가능성): ${yn(p.neverOwnedHomeHouseholdWide)}`,
+    `만65세 이상 직계존속 3년 이상 부양(노부모부양): ${yn(p.supportsElderlyParent3YearsPlus)}`,
+    `기관추천 특별공급 대상 가능성: ${yn(p.institutionalRecommendationCandidate)}`,
+    `장애 등록: ${yn(p.hasDisabilityRegistered)}`,
+    `생계급여 수급자: ${yn(p.isBasicLivelihoodRecipient)}`,
+    `의료급여 수급자: ${yn(p.isMedicalAidRecipient)}`,
+    `차상위계층: ${yn(p.isNearPovertyClass)}`,
+  ].join("\n");
+}
+
+function buildPrompt(noticeText: string, profile: Partial<ApplicantProfile>, gajeom: ReturnType<typeof computeGajeom>, truncated: boolean): string {
+  const gajeomLine = gajeom.notApplicable
+    ? `민영주택 일반공급 가점제: 해당 없음 — ${gajeom.notApplicableReason}`
+    : `민영주택 일반공급 가점제(서버에서 계산된 확정값, 재계산하지 말고 그대로 인용): 총 ${gajeom.total}점/${gajeom.maxTotal}점` +
+      ` (무주택기간 ${gajeom.homelessPeriod.points}/${gajeom.homelessPeriod.maxPoints}, 부양가족수 ${gajeom.dependents.points}/${gajeom.dependents.maxPoints}, 청약통장가입기간 ${gajeom.membershipPeriod.points}/${gajeom.membershipPeriod.maxPoints})` +
+      (gajeom.hasUnknown ? " — 일부 항목은 정보 미입력으로 0점 처리되어 실제보다 낮게 나왔을 수 있음" : "");
+
+  return `당신은 한국 공공·민간 주택청약 입주자모집공고문을 분석해 "청약 진단 리포트"를
+작성하는 보조 도구입니다. 아래 공고문 원문과 신청자 프로필을 바탕으로, 이 공고문이
+제공하는 공급유형들 각각에 대해 신청자가 얼마나 해당하는지, 그리고 전체적인 전략을
+정리하세요.
+
+**절대 규칙(반드시 지켜야 함 — 어기면 사용자에게 실제 피해를 줄 수 있습니다):**
+1. 이 분석은 참고용 "AI 추정"입니다. 확정적인 "당첨된다/떨어진다"가 아니라 verdict
+   필드(가능/불가능/판단 보류)로만 표현하세요. 정보가 부족하면 "판단 보류"를 쓰세요.
+2. 모든 sourceQuote는 아래 [공고문 원문]에 실제로 존재하는 문자열을 그대로(의역·요약
+   금지) 복사해야 합니다. 이 인용문은 이후 시스템이 원문과 정확히 일치하는지 검사해서,
+   일치하지 않으면 그 항목 전체를 버립니다. 근거가 될 만한 원문을 못 찾았다면 그 항목을
+   아예 만들지 마세요. 숫자(소득, 면적, 보증금, 경쟁률 등)를 절대 추측해서 채우지
+   마세요.
+3. competitionIntensity와 eligibleAreaAndSupplyMethod는 공고문에 실제로 명시된
+   내용이 있을 때만 note를 채우고 sourceQuote를 함께 다세요. 공고문에 없으면
+   note에 "공고문에서 관련 정보를 확인하지 못했습니다"라고 쓰고 sourceQuote는
+   빈 문자열로 두세요. 외부 통계(예: 최근 당첨자 평균 점수, 작년 경쟁률)를 당신의
+   일반 지식으로 지어내지 마세요 — 이 서비스는 그런 과거 데이터베이스를 갖고 있지
+   않습니다.
+4. 신청자의 가점(아래 [청약가점] 참고)은 이미 서버에서 정확히 계산되어 있습니다.
+   당신은 이 숫자를 다시 계산하거나 바꾸지 말고, scoreCommentary에서 그대로 인용하며
+   공고문에 비교할 만한 기준(예: "전회차 커트라인 OO점" 같은 문구)이 실제로 있을 때만
+   그것과 비교하세요. 없으면 "이 점수를 비교할 공고문 내 기준을 찾지 못했습니다"라고
+   쓰세요.
+5. caveats에는 이 분석의 한계를 최소 1개 이상 반드시 적으세요(예: 정성적 판단이라
+   최종 자격은 서류심사로 결정됨, 과거 당첨 데이터가 없어 경쟁강도를 객관적으로
+   비교할 수 없음 등).
+6. 원문 각 페이지는 "--- N쪽 ---" 마커로 구분되어 있습니다. sourceQuote가 속한
+   페이지 번호를 sourcePage에 정확히 적으세요. 확신할 수 없으면 null을 쓰세요.
+7. supplyTypes는 이 공고문이 실제로 제공하는 공급유형만 담으세요(일반공급, 그리고
+   공고문에 실제로 나온 특별공급 유형들). 존재하지 않는 유형을 지어내지 마세요.
+${truncated ? "\n주의: 원문이 너무 길어 뒷부분이 잘렸습니다. 이 점을 caveats에 반드시 언급하세요.\n" : ""}
+[신청자 프로필]
+${profileLines(profile)}
+
+[청약가점]
+${gajeomLine}
+
+[공고문 원문]
+${noticeText}`;
+}
+
+function safeErrorMessage(e: unknown, apiKey: string | undefined): string {
+  if (e instanceof Error) {
+    if (apiKey && e.message.includes(apiKey)) return "AI 분석 중 오류가 발생했습니다.";
+    return e.message;
+  }
+  return "AI 분석 중 알 수 없는 오류가 발생했습니다.";
+}
+
+function gajeomToSummary(g: ReturnType<typeof computeGajeom>): GajeomSummary {
+  return {
+    notApplicable: g.notApplicable,
+    notApplicableReason: g.notApplicableReason,
+    total: g.total,
+    maxTotal: g.maxTotal,
+    hasUnknown: g.hasUnknown,
+    sourceNote: g.sourceNote,
+    breakdown: [g.homelessPeriod, g.dependents, g.membershipPeriod].map((i) => ({
+      label: i.label,
+      points: i.points,
+      maxPoints: i.maxPoints,
+      status: i.status,
+      note: i.note,
+    })),
+  };
+}
+
+function verifyCitedNote(note: unknown, noticeTextRaw: string): CitedNote {
+  const n = note as Partial<CitedNote> | undefined;
+  const quote = typeof n?.sourceQuote === "string" ? n.sourceQuote : "";
+  if (quote.trim().length > 0 && noticeTextRaw.includes(quote)) {
+    return { note: n?.note ?? "", sourceQuote: quote, sourcePage: typeof n?.sourcePage === "number" ? n.sourcePage : null };
+  }
+  return { note: "공고문에서 관련 정보를 확인하지 못했습니다.", sourceQuote: "", sourcePage: null };
+}
+
+export async function POST(req: NextRequest) {
+  let body: { noticeText?: unknown; profile?: unknown };
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: "요청 본문이 올바른 JSON이 아닙니다." }, { status: 400 });
+  }
+
+  const noticeTextRaw = typeof body.noticeText === "string" ? body.noticeText : "";
+  if (!noticeTextRaw.trim()) {
+    return NextResponse.json({ error: "분석할 공고문 원문이 없습니다." }, { status: 400 });
+  }
+  const profile = (body.profile ?? {}) as Partial<ApplicantProfile>;
+
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    return NextResponse.json({ error: "GEMINI_API_KEY가 설정되지 않았습니다." }, { status: 500 });
+  }
+
+  const gajeom = computeGajeom(profile as ApplicantProfile);
+
+  const truncated = noticeTextRaw.length > MAX_NOTICE_TEXT_CHARS;
+  const noticeText = truncated ? noticeTextRaw.slice(0, MAX_NOTICE_TEXT_CHARS) : noticeTextRaw;
+
+  // 모델명은 시간이 지나면 바뀐다. 2026-12-16 기준 재확인: ai.google.dev의 "최신 모델"
+  // 페이지는 gemini-4-argon을 최신으로 안내하지만 무료 티어 미지원이 명시돼 있고,
+  // gemini-3.8-flash는 이 프로젝트의 실제 프로덕션 키로 호출 성공이 이미 확인된 바 있다
+  // (가격 페이지 네비게이션은 "Current: Gemini 3.5"라고도 표시해 다소 혼재돼 있음).
+  // 이후 이 모델명이 404를 내면, 코드를 고칠 필요 없이 Vercel 환경변수 GEMINI_MODEL을
+  // 교체하면 된다 — 1순위 대체 후보는 gemini-3.5-flash(가격 페이지에 무료로 명시됨).
+  const model = process.env.GEMINI_MODEL ?? "gemini-3.8-flash";
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+
+  const prompt = buildPrompt(noticeText, profile, gajeom, truncated);
+
+  let geminiRes: Response;
+  try {
+    geminiRes = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        generationConfig: {
+          responseMimeType: "application/json",
+          responseSchema: RESPONSE_SCHEMA,
+        },
+      }),
+    });
+  } catch (e) {
+    return NextResponse.json({ error: `AI 분석 서버에 연결하지 못했습니다: ${safeErrorMessage(e, apiKey)}` }, { status: 502 });
+  }
+
+  if (!geminiRes.ok) {
+    let detail = "";
+    try {
+      const errJson = (await geminiRes.json()) as { error?: { message?: string } };
+      detail = errJson.error?.message ?? "";
+    } catch {
+      // 응답 본문이 JSON이 아니면 무시하고 상태 코드만 안내.
+    }
+    const cleaned = detail.replaceAll(apiKey, "").trim();
+    return NextResponse.json(
+      {
+        error:
+          geminiRes.status === 404
+            ? `AI 모델(${model})을 찾을 수 없습니다. GEMINI_MODEL 환경변수를 최신 모델명으로 바꿔주세요(예: gemini-3.5-flash).`
+            : `AI 분석 요청이 실패했습니다(${geminiRes.status})${cleaned ? `: ${cleaned}` : ""}`,
+      },
+      { status: 502 },
+    );
+  }
+
+  let geminiJson: unknown;
+  try {
+    geminiJson = await geminiRes.json();
+  } catch {
+    return NextResponse.json({ error: "AI 응답을 해석하지 못했습니다." }, { status: 502 });
+  }
+
+  const candidate = (geminiJson as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> }; finishReason?: string }> }).candidates?.[0];
+  if (!candidate) {
+    return NextResponse.json({ error: "AI가 응답을 생성하지 못했습니다(안전 필터 등으로 차단됐을 수 있어요)." }, { status: 502 });
+  }
+  if (candidate.finishReason && candidate.finishReason !== "STOP") {
+    return NextResponse.json({ error: `AI 응답이 완전하지 않아요(사유: ${candidate.finishReason}). 다시 시도해주세요.` }, { status: 502 });
+  }
+
+  const text = candidate.content?.parts?.[0]?.text;
+  if (!text) {
+    return NextResponse.json({ error: "AI 응답에 내용이 없습니다." }, { status: 502 });
+  }
+
+  let parsed: {
+    summary: string;
+    scoreCommentary: string;
+    supplyTypes: SupplyTypeDiagnosis[];
+    competitionIntensity: CitedNote;
+    eligibleAreaAndSupplyMethod: CitedNote;
+    caveats: string[];
+  };
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return NextResponse.json({ error: "AI 응답이 올바른 JSON 형식이 아니었습니다." }, { status: 502 });
+  }
+
+  if (
+    typeof parsed.summary !== "string" ||
+    typeof parsed.scoreCommentary !== "string" ||
+    !Array.isArray(parsed.supplyTypes) ||
+    !Array.isArray(parsed.caveats)
+  ) {
+    return NextResponse.json({ error: "AI 응답 형식이 예상과 달랐습니다." }, { status: 502 });
+  }
+
+  // 인용문 검증: sourceQuote가 실제로 원문(잘리기 전 noticeTextRaw 기준)에 존재하지
+  // 않으면 해당 항목을 통째로 버린다 — "인용 근거가 실제로는 없는" 항목을 그대로
+  // 보여주는 것이야말로 이 기능의 안전장치를 무력화하는 최악의 실패 모드다.
+  const verifiedSupplyTypes = parsed.supplyTypes.filter((u) => {
+    return typeof u.sourceQuote === "string" && u.sourceQuote.trim().length > 0 && noticeTextRaw.includes(u.sourceQuote);
+  });
+  const droppedCount = parsed.supplyTypes.length - verifiedSupplyTypes.length;
+
+  const competitionIntensity = verifyCitedNote(parsed.competitionIntensity, noticeTextRaw);
+  const eligibleAreaAndSupplyMethod = verifyCitedNote(parsed.eligibleAreaAndSupplyMethod, noticeTextRaw);
+
+  const caveats = [...parsed.caveats];
+  if (droppedCount > 0) {
+    caveats.push(`AI가 제시한 공급유형 항목 중 ${droppedCount}건은 원문에서 정확히 일치하는 인용문을 찾지 못해 제외했습니다.`);
+  }
+  if (truncated) {
+    caveats.push("공고문이 길어 일부 뒷부분은 분석에서 제외됐습니다(전체 원문은 직접 확인해주세요).");
+  }
+  if (gajeom.hasUnknown) {
+    caveats.push("청약가점 계산에 필요한 정보 중 일부가 입력되지 않아, 실제 가점보다 낮게 계산됐을 수 있습니다.");
+  }
+  if (caveats.length === 0) {
+    caveats.push("이 분석은 AI 추정이며, 최종 자격은 반드시 공고문 원문과 서류심사로 확인해야 합니다.");
+  }
+
+  const result: DiagnosisReport = {
+    summary: parsed.summary,
+    gajeom: gajeomToSummary(gajeom),
+    scoreCommentary: parsed.scoreCommentary,
+    supplyTypes: verifiedSupplyTypes,
+    competitionIntensity,
+    eligibleAreaAndSupplyMethod,
+    caveats,
+  };
+
+  return NextResponse.json(result);
+}

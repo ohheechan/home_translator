@@ -1,11 +1,11 @@
 import { allText, type PdfExtraction } from "./types";
 
 /**
- * Tier C 전용: "처음 보는 기관/상품" PDF에서도 구조를 몰라도 범용 패턴으로 뽑을 수 있는,
- * 리스크 낮은 정보만 최선껏 추출한다(docs/mod01-document-handling-tiers.md 참고).
- *
- * 자격판정·배점처럼 표 구조를 이해해야 하는 값은 여기서 절대 다루지 않는다 — 못 찾으면
- * 그 필드는 그냥 undefined로 비워둔다(추측 금지, 프로젝트 전체 원칙과 동일).
+ * 어떤 공고문이든(기관·지역 불문) AI 분석 화면이 뜨기 전에 먼저 보여줄, 구조를 몰라도
+ * 범용 패턴만으로 안전하게 뽑을 수 있는 정보만 최선껏 추출한다. 자격판정·배점처럼
+ * 표 구조를 이해해야 하는 값은 여기서 절대 다루지 않는다(그건 AI가 app/api/diagnose에서
+ * 공고문 원문 전체를 읽고 판단) — 못 찾으면 그 필드는 그냥 undefined로 비워둔다
+ * (추측 금지, 프로젝트 전체 원칙과 동일).
  */
 export interface GenericDocumentMetadata {
   title?: string;
@@ -20,6 +20,8 @@ const AGENCY_KEYWORDS: Array<{ pattern: RegExp; label: string }> = [
   { pattern: /한국토지주택공사|LH\s*공사|LH공사/, label: "한국토지주택공사(LH)" },
   { pattern: /경기주택도시공사|GH\s*공사/, label: "경기주택도시공사(GH)" },
   { pattern: /인천도시공사/, label: "인천도시공사" },
+  { pattern: /부산도시공사/, label: "부산도시공사" },
+  { pattern: /대구도시공사/, label: "대구도시공사" },
 ];
 
 /** 문서 첫 페이지에서 가장 그럴듯한 "제목"을 찾는다 — 완벽할 필요 없음, 못 찾으면 undefined. */
@@ -63,9 +65,12 @@ function guessPhones(text: string): string[] {
   return [...new Set(matches)].slice(0, 5);
 }
 
-/** "OO구 OO동" 패턴 — 정확한 지번 주소는 못 뽑아도 대략적인 위치 힌트는 준다. */
+/** "OO시/도 OO구/시/군(·동)" 패턴 — 정확한 지번 주소는 못 뽑아도 대략적인 위치
+ *  힌트는 준다. 서울 외 지역 공고문도 다룰 수 있도록 전국 시·도 단위로 넓혔다. */
 function guessAddressHints(text: string): string[] {
-  const matches = text.match(/서울특별시\s*[가-힣]{2,4}구(\s*[가-힣0-9]{1,10}동)?/g) ?? [];
+  const sido = "서울특별시|부산광역시|대구광역시|인천광역시|광주광역시|대전광역시|울산광역시|세종특별자치시|경기도|강원특별자치도|충청북도|충청남도|전북특별자치도|전라남도|경상북도|경상남도|제주특별자치도";
+  const pattern = new RegExp(`(?:${sido})\\s*[가-힣]{2,5}(?:구|시|군)(\\s*[가-힣0-9]{1,10}(?:동|읍|면))?`, "g");
+  const matches = text.match(pattern) ?? [];
   return [...new Set(matches)].slice(0, 5);
 }
 

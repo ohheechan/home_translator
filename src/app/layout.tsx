@@ -3,7 +3,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "청약번역기",
-  description: "SH 장기전세주택 공고문을 업로드하면 내 신청 자격과 예상 점수를 확인할 수 있어요.",
+  description: "내 정보와 공고문을 입력하면 AI가 공급유형별 신청 가능성을 진단해주는 청약 진단 리포트를 만들어드려요.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

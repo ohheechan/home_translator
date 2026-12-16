@@ -1,13 +1,10 @@
 """
 Vercel Python 서버리스 함수: 업로드된 PDF -> 페이지별 텍스트+표 JSON.
 
-scripts-py/pdf_to_text.py와 같은 추출 로직(pdfplumber)을 HTTP 엔드포인트로 감쌌다 —
-"원자료 추출"만 여기서 하고, "이해"(구조화)는 브라우저에서 실행되는 TS 파서
-(src/parser/sh-jangi-jeonse.ts)가 한다. 이 분리를 유지하는 이유:
-- pdfplumber 같은 PDF 표 추출은 브라우저에서 돌릴 수 없어 서버리스 함수가 필요하지만,
-- 그 다음 "섹션/표 헤더를 앵커로 구조화"하는 로직은 순수 TS라 굳이 서버 왕복 없이
-  클라이언트에서 바로 실행할 수 있고, 엔진(eligibility/scoring)과 같은 코드베이스를
-  공유할 수 있다.
+pdfplumber 기반 추출 로직을 HTTP 엔드포인트로 감쌌다 — "원자료 추출"만 여기서 하고,
+"이해"(공급유형 판정 등)는 app/api/diagnose/route.ts가 Gemini를 호출해 담당한다.
+pdfplumber 같은 PDF 텍스트·표 추출은 브라우저에서 돌릴 수 없어 서버리스 함수가
+필요하다.
 
 요청: POST, JSON body { "pdfBase64": "<base64 인코딩된 PDF>" }
 응답: { "pageCount": N, "pages": [{ "pageNumber", "text", "tables" }, ...] }
