@@ -1,0 +1,122 @@
+From 17e3489bb943715db1c8b7ddbd5d47463c1f192b Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 16 Dec 2026 23:39:00 +0000
+Subject: [PATCH] =?UTF-8?q?fix:=20Vercel=20=ED=95=A8=EC=88=98=20=ED=83=80?=
+ =?UTF-8?q?=EC=9E=84=EC=95=84=EC=9B=83=20=EC=8B=9C=20=EB=B9=84JSON=20?=
+ =?UTF-8?q?=EC=97=90=EB=9F=AC=EB=A5=BC=20=EC=95=88=EC=A0=84=ED=95=98?=
+ =?UTF-8?q?=EA=B2=8C=20=EC=B2=98=EB=A6=AC?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+실제 배포본 테스트 중 Gemini가 "high demand"로 느려지는 상황에서 /api/diagnose
+가 30초 maxDuration을 넘겨 Vercel이 FUNCTION_INVOCATION_TIMEOUT 플레인텍스트
+페이지("An error occurred with your deployment...")를 반환했고, 프론트엔드가
+이를 무조건 res.json()으로 파싱하려다 "Unexpected token 'A'... is not valid
+JSON" 이라는 의미 없는 에러를 사용자에게 그대로 노출했다.
+
+- Report.tsx: 응답을 text()로 먼저 받고 JSON 파싱을 시도하되, 실패 시(타임아웃/
+  인프라 에러 등 비JSON 응답) 원문을 노출하지 않고 "AI 분석이 시간 안에 끝나지
+  않았어요..." 같은 명확한 안내 메시지로 대체. 에러 화면에 전체 재입력 없이
+  재시도할 수 있는 "다시 시도" 버튼 추가(retryCount로 같은 요청 재실행).
+- diagnose/route.ts: maxDuration을 30 → 60초로 상향(Vercel Hobby 상한)해 Gemini
+  지연에 대한 여유를 늘림.
+
+실제 SH공사 "2026년 제2차 보증금지원형 장기안심주택" 공고문 기반 테스트 PDF로
+전체 플로우(프로필 입력 → 업로드 → 진단)를 라이브 배포본에서 검증하다 발견.
+---
+ src/app/api/diagnose/route.ts     |  7 ++++--
+ src/app/wizard/screens/Report.tsx | 38 ++++++++++++++++++++++++++-----
+ 2 files changed, 37 insertions(+), 8 deletions(-)
+
+diff --git a/src/app/api/diagnose/route.ts b/src/app/api/diagnose/route.ts
+index 7a91986..3b32b95 100644
+--- a/src/app/api/diagnose/route.ts
++++ b/src/app/api/diagnose/route.ts
+@@ -4,8 +4,11 @@ import { computeGajeom } from "../../../engine/gajeom";
+ 
+ export const runtime = "nodejs";
+ // Gemini flash 호출 + 공고문 전체(최대 수십 쪽) 프롬프트라 기본 서버리스 타임아웃을
+-// 넘길 수 있어 명시적으로 늘려둔다.
+-export const maxDuration = 30;
++// 넘길 수 있어 명시적으로 늘려둔다. Gemini가 "high demand"로 느려질 때 30초로는
++// 부족한 사례가 실측됐다(FUNCTION_INVOCATION_TIMEOUT) — Vercel Hobby 플랜 상한인
++// 60초로 올려 여유를 둔다. 그래도 넘기면 클라이언트(Report.tsx)가 비JSON 응답을
++// 안전하게 처리해 "다시 시도" 안내를 보여준다.
++export const maxDuration = 60;
+ 
+ /**
+  * "청약 진단 리포트" — 직방 '청약진단 리포트' 보도자료(2026.01.16,
+diff --git a/src/app/wizard/screens/Report.tsx b/src/app/wizard/screens/Report.tsx
+index 954bfe6..4916207 100644
+--- a/src/app/wizard/screens/Report.tsx
++++ b/src/app/wizard/screens/Report.tsx
+@@ -74,6 +74,7 @@ export default function Report({ state, onRestart }: Props) {
+   const [loading, setLoading] = useState(true);
+   const [result, setResult] = useState<DiagnosisReport | null>(null);
+   const [errorMessage, setErrorMessage] = useState<string | null>(null);
++  const [retryCount, setRetryCount] = useState(0);
+ 
+   useEffect(() => {
+     const rawText = state.notice?.rawText;
+@@ -91,8 +92,28 @@ export default function Report({ state, onRestart }: Props) {
+       body: JSON.stringify({ noticeText: rawText, profile: state.profile }),
+     })
+       .then(async (res) => {
+-        const json = await res.json();
+-        if (!res.ok) throw new Error(json.error ?? "진단에 실패했습니다.");
++        const raw = await res.text();
++        let json: unknown;
++        try {
++          json = JSON.parse(raw);
++        } catch {
++          // Server/platform returned a non-JSON body (e.g. a function timeout or
++          // infra-level error page). Don't leak the raw text — show a clear,
++          // actionable message instead.
++          if (res.status === 504 || /timeout/i.test(raw)) {
++            throw new Error(
++              "AI 분석이 시간 안에 끝나지 않았어요. 공고문이 길거나 AI 서버가 혼잡할 수 있어요. 잠시 후 다시 시도해주세요."
++            );
++          }
++          throw new Error("서버에서 예상치 못한 응답을 받았어요. 잠시 후 다시 시도해주세요.");
++        }
++        if (!res.ok) {
++          const message =
++            typeof json === "object" && json !== null && "error" in json
++              ? String((json as { error?: unknown }).error ?? "진단에 실패했습니다.")
++              : "진단에 실패했습니다.";
++          throw new Error(message);
++        }
+         if (!cancelled) setResult(json as DiagnosisReport);
+       })
+       .catch((e: unknown) => {
+@@ -105,7 +126,7 @@ export default function Report({ state, onRestart }: Props) {
+       cancelled = true;
+     };
+     // eslint-disable-next-line react-hooks/exhaustive-deps
+-  }, []);
++  }, [retryCount]);
+ 
+   const meta = state.notice?.metadata;
+ 
+@@ -143,9 +164,14 @@ export default function Report({ state, onRestart }: Props) {
+       {!loading && errorMessage && (
+         <div className="card">
+           <div className="error-box">{errorMessage}</div>
+-          <button className="btn btn-primary" onClick={onRestart}>
+-            처음으로
+-          </button>
++          <div className="row" style={{ gap: 8, marginTop: 10 }}>
++            <button className="btn btn-primary" onClick={() => setRetryCount((n) => n + 1)}>
++              다시 시도
++            </button>
++            <button className="btn btn-ghost" onClick={onRestart}>
++              처음으로
++            </button>
++          </div>
+         </div>
+       )}
+ 
+-- 
+2.43.0
+
