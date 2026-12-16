@@ -74,6 +74,7 @@ export default function Report({ state, onRestart }: Props) {
   const [loading, setLoading] = useState(true);
   const [result, setResult] = useState<DiagnosisReport | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
 
   useEffect(() => {
     const rawText = state.notice?.rawText;
@@ -91,8 +92,28 @@ export default function Report({ state, onRestart }: Props) {
       body: JSON.stringify({ noticeText: rawText, profile: state.profile }),
     })
       .then(async (res) => {
-        const json = await res.json();
-        if (!res.ok) throw new Error(json.error ?? "진단에 실패했습니다.");
+        const raw = await res.text();
+        let json: unknown;
+        try {
+          json = JSON.parse(raw);
+        } catch {
+          // Server/platform returned a non-JSON body (e.g. a function timeout or
+          // infra-level error page). Don't leak the raw text — show a clear,
+          // actionable message instead.
+          if (res.status === 504 || /timeout/i.test(raw)) {
+            throw new Error(
+              "AI 분석이 시간 안에 끝나지 않았어요. 공고문이 길거나 AI 서버가 혼잡할 수 있어요. 잠시 후 다시 시도해주세요."
+            );
+          }
+          throw new Error("서버에서 예상치 못한 응답을 받았어요. 잠시 후 다시 시도해주세요.");
+        }
+        if (!res.ok) {
+          const message =
+            typeof json === "object" && json !== null && "error" in json
+              ? String((json as { error?: unknown }).error ?? "진단에 실패했습니다.")
+              : "진단에 실패했습니다.";
+          throw new Error(message);
+        }
         if (!cancelled) setResult(json as DiagnosisReport);
       })
       .catch((e: unknown) => {
@@ -105,7 +126,7 @@ export default function Report({ state, onRestart }: Props) {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [retryCount]);
 
   const meta = state.notice?.metadata;
 
@@ -143,9 +164,14 @@ export default function Report({ state, onRestart }: Props) {
       {!loading && errorMessage && (
         <div className="card">
           <div className="error-box">{errorMessage}</div>
-          <button className="btn btn-primary" onClick={onRestart}>
-            처음으로
-          </button>
+          <div className="row" style={{ gap: 8, marginTop: 10 }}>
+            <button className="btn btn-primary" onClick={() => setRetryCount((n) => n + 1)}>
+              다시 시도
+            </button>
+            <button className="btn btn-ghost" onClick={onRestart}>
+              처음으로
+            </button>
+          </div>
         </div>
       )}
 

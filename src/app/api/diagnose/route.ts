@@ -4,8 +4,11 @@ import { computeGajeom } from "../../../engine/gajeom";
 
 export const runtime = "nodejs";
 // Gemini flash 호출 + 공고문 전체(최대 수십 쪽) 프롬프트라 기본 서버리스 타임아웃을
-// 넘길 수 있어 명시적으로 늘려둔다.
-export const maxDuration = 30;
+// 넘길 수 있어 명시적으로 늘려둔다. Gemini가 "high demand"로 느려질 때 30초로는
+// 부족한 사례가 실측됐다(FUNCTION_INVOCATION_TIMEOUT) — Vercel Hobby 플랜 상한인
+// 60초로 올려 여유를 둔다. 그래도 넘기면 클라이언트(Report.tsx)가 비JSON 응답을
+// 안전하게 처리해 "다시 시도" 안내를 보여준다.
+export const maxDuration = 60;
 
 /**
  * "청약 진단 리포트" — 직방 '청약진단 리포트' 보도자료(2026.01.16,
