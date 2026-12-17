@@ -76,6 +76,7 @@ export default function Report({ state, onRestart }: Props) {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [retryCount, setRetryCount] = useState(0);
   const [activeTypeTab, setActiveTypeTab] = useState(0);
+  const [progress, setProgress] = useState(0);
 
   useEffect(() => {
     const rawText = state.notice?.rawText;
@@ -87,6 +88,22 @@ export default function Report({ state, onRestart }: Props) {
     let cancelled = false;
     setLoading(true);
     setErrorMessage(null);
+    setProgress(0);
+
+    // 서버는 중간 진행률을 보내주지 않는 단일 응답(fetch) 방식이라, 실제 퍼센트를
+    // 알 수는 없다. 대신 "완료 지점(92%)에 점점 가까워지지만 끝나기 전엔 닿지
+    // 않는" 방식으로 흉내 낸다 — 처음엔 빠르게 올라가고 뒤로 갈수록 느려져서,
+    // Gemini 응답이 평소보다 오래 걸려도(최대 60초) 멈춘 것처럼 보이지 않는다.
+    // 실제 응답이 오면 100%로 바로 채운다.
+    const PROGRESS_CAP = 92;
+    const progressTimer = setInterval(() => {
+      setProgress((prev) => {
+        if (prev >= PROGRESS_CAP) return prev;
+        const remaining = PROGRESS_CAP - prev;
+        return Math.min(PROGRESS_CAP, prev + Math.max(0.5, remaining * 0.06));
+      });
+    }, 400);
+
     fetch("/api/diagnose", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -116,6 +133,7 @@ export default function Report({ state, onRestart }: Props) {
           throw new Error(message);
         }
         if (!cancelled) {
+          setProgress(100);
           setResult(json as DiagnosisReport);
           setActiveTypeTab(0);
         }
@@ -124,10 +142,12 @@ export default function Report({ state, onRestart }: Props) {
         if (!cancelled) setErrorMessage(e instanceof Error ? e.message : "알 수 없는 오류가 발생했습니다.");
       })
       .finally(() => {
+        clearInterval(progressTimer);
         if (!cancelled) setLoading(false);
       });
     return () => {
       cancelled = true;
+      clearInterval(progressTimer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [retryCount]);
@@ -163,7 +183,19 @@ export default function Report({ state, onRestart }: Props) {
         </div>
       )}
 
-      {loading && <div className="spinner-text">AI가 공고문을 읽고 진단하고 있어요… (몇십 초 걸릴 수 있어요)</div>}
+      {loading && (
+        <div className="ai-progress-wrap">
+          <div className="ai-progress-track">
+            <div className="ai-progress-fill" style={{ width: `${Math.round(progress)}%` }} />
+          </div>
+          <div className="ai-progress-label">
+            AI가 공고문을 읽고 진단하고 있어요… {Math.round(progress)}%
+          </div>
+          <div className="hint" style={{ textAlign: "center", marginTop: 4 }}>
+            공고문이 길면 몇십 초까지 걸릴 수 있어요
+          </div>
+        </div>
+      )}
 
       {!loading && errorMessage && (
         <div className="card">
