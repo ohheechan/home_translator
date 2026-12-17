@@ -265,13 +265,18 @@ export async function POST(req: NextRequest) {
   const truncated = noticeTextRaw.length > MAX_NOTICE_TEXT_CHARS;
   const noticeText = truncated ? noticeTextRaw.slice(0, MAX_NOTICE_TEXT_CHARS) : noticeTextRaw;
 
-  // 모델명은 시간이 지나면 바뀐다. 2026-12-16 기준 재확인: ai.google.dev의 "최신 모델"
-  // 페이지는 gemini-4-argon을 최신으로 안내하지만 무료 티어 미지원이 명시돼 있고,
-  // gemini-3.8-flash는 이 프로젝트의 실제 프로덕션 키로 호출 성공이 이미 확인된 바 있다
-  // (가격 페이지 네비게이션은 "Current: Gemini 3.5"라고도 표시해 다소 혼재돼 있음).
-  // 이후 이 모델명이 404를 내면, 코드를 고칠 필요 없이 Vercel 환경변수 GEMINI_MODEL을
-  // 교체하면 된다 — 1순위 대체 후보는 gemini-3.5-flash(가격 페이지에 무료로 명시됨).
-  const model = process.env.GEMINI_MODEL ?? "gemini-3.8-flash";
+  // 모델명은 시간이 지나면 바뀐다. 2026-12-17 기준: gemini-3.8-flash(최신 flash
+  // 모델)의 무료 티어는 실제 운영 중 "하루 20회" 한도에 걸리는 게 확인됐다
+  // (generativelanguage.googleapis.com이 돌려준 429 메시지에 한도 숫자가 그대로
+  // 찍혀 나옴 — 공식 문서 페이지들에는 모델별 무료 RPD 표가 더 이상 없어서 사전에
+  // 확인할 방법이 없었다). 이 앱은 개인 공부용으로 자주 호출되는 게 목적이라, 최신
+  // 세대보다 한 단계 이전인 gemini-3.5-flash로 낮춰서 더 넉넉한 무료 할당량을
+  // 받는 쪽을 시도한다 — 이 작업의 분석 품질에 최신 세대의 최첨단 성능까지는
+  // 필요 없다고 판단. 무료 한도는 모델별로 별도 집계되는 것으로 보이므로(위 429
+  // 메시지가 모델명을 명시) 전환 직후 바로 새 할당량을 받는다. 이 모델명이 404를
+  // 내거나 한도가 기대만큼 안 넉넉하면, 코드를 고칠 필요 없이 Vercel 환경변수
+  // GEMINI_MODEL로 다른 모델을 지정하면 된다.
+  const model = process.env.GEMINI_MODEL ?? "gemini-3.5-flash";
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
 
   const prompt = buildPrompt(noticeText, profile, gajeom, truncated);
