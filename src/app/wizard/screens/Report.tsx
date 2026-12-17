@@ -75,6 +75,7 @@ export default function Report({ state, onRestart }: Props) {
   const [result, setResult] = useState<DiagnosisReport | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [retryCount, setRetryCount] = useState(0);
+  const [activeTypeTab, setActiveTypeTab] = useState(0);
 
   useEffect(() => {
     const rawText = state.notice?.rawText;
@@ -114,7 +115,10 @@ export default function Report({ state, onRestart }: Props) {
               : "진단에 실패했습니다.";
           throw new Error(message);
         }
-        if (!cancelled) setResult(json as DiagnosisReport);
+        if (!cancelled) {
+          setResult(json as DiagnosisReport);
+          setActiveTypeTab(0);
+        }
       })
       .catch((e: unknown) => {
         if (!cancelled) setErrorMessage(e instanceof Error ? e.message : "알 수 없는 오류가 발생했습니다.");
@@ -217,9 +221,41 @@ export default function Report({ state, onRestart }: Props) {
               </p>
             </div>
           )}
-          {result.supplyTypes.map((item, i) => (
-            <SupplyTypeCard key={i} item={item} />
-          ))}
+          {result.supplyTypes.length > 0 && (
+            <>
+              {result.supplyTypes.length > 1 && (
+                <>
+                  <div className="tab-bar">
+                    {result.supplyTypes.map((item, i) => (
+                      <button
+                        key={i}
+                        type="button"
+                        className={`tab-btn${i === activeTypeTab ? " active" : ""}`}
+                        onClick={() => setActiveTypeTab(i)}
+                      >
+                        <span
+                          className="tab-dot"
+                          style={{
+                            background:
+                              item.verdict === "가능"
+                                ? "var(--pass)"
+                                : item.verdict === "불가능"
+                                ? "var(--fail)"
+                                : "var(--warn)",
+                          }}
+                        />
+                        {item.name}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="tab-counter">
+                    {Math.min(activeTypeTab, result.supplyTypes.length - 1) + 1} / {result.supplyTypes.length}
+                  </div>
+                </>
+              )}
+              <SupplyTypeCard item={result.supplyTypes[Math.min(activeTypeTab, result.supplyTypes.length - 1)]} />
+            </>
+          )}
 
           <div className="card">
             <h2>경쟁강도</h2>
