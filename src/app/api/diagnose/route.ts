@@ -130,7 +130,11 @@ function profileLines(p: Partial<ApplicantProfile>): string {
     `맞벌이 여부: ${yn(p.dualIncome)}`,
     `총자산: ${won(p.totalAssetWon)}`,
     `자동차가액: ${won(p.vehicleValueWon)}`,
-    `청약통장 종류: ${p.accountType ?? "미입력"}`,
+    `청약통장 종류: ${p.accountType ?? "미입력"}${
+      p.accountType === "청년 주택드림 청약통장"
+        ? " (주택청약종합저축의 청년 전용 상품 — 가입기간·순위 산정은 일반 청약종합저축과 동일하게 적용됨)"
+        : ""
+    }`,
     `청약통장 가입일: ${p.accountJoinedOn ?? "미입력"}`,
     `청약통장 약정 납입횟수: ${p.accountInstallments ?? "미입력"}`,
     `부양가족수: ${p.dependentsCount ?? "미입력"}`,

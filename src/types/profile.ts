@@ -16,7 +16,7 @@
 
 export type MaritalStatus = "미혼" | "예비신혼" | "기혼";
 export type HousingOwnership = "무주택세대구성원" | "1주택자" | "2주택 이상";
-export type SavingsAccountType = "청약저축" | "청약예금" | "청약종합저축" | "없음";
+export type SavingsAccountType = "청약저축" | "청약예금" | "청약종합저축" | "청년 주택드림 청약통장" | "없음";
 
 export interface ApplicantProfile {
   // ── 기본 정보 ──────────────────────────────────────────────
