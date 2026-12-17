@@ -241,6 +241,113 @@ function verifyCitedNote(note: unknown, noticeTextRaw: string): CitedNote {
   return { note: "공고문에서 관련 정보를 확인하지 못했습니다.", sourceQuote: "", sourcePage: null };
 }
 
+interface ParsedAiResponse {
+  summary: string;
+  scoreCommentary: string;
+  supplyTypes: SupplyTypeDiagnosis[];
+  competitionIntensity: CitedNote;
+  eligibleAreaAndSupplyMethod: CitedNote;
+  caveats: string[];
+}
+
+type ModelAttemptResult = { ok: true; parsed: ParsedAiResponse } | { ok: false; status: number; message: string };
+
+// 모델 하나에 대한 Gemini 호출 + 응답 검증을 한 번 수행한다. 여러 모델을
+// 순서대로 시도하는 POST 핸들러의 루프에서 재사용한다.
+async function attemptDiagnosis(model: string, apiKey: string, prompt: string, timeoutMs: number): Promise<ModelAttemptResult> {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.max(1_000, timeoutMs));
+
+  let geminiRes: Response;
+  try {
+    geminiRes = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        generationConfig: {
+          responseMimeType: "application/json",
+          responseSchema: RESPONSE_SCHEMA,
+          // 실측 기반 타임아웃 완화 시도: gemini-3.8-flash는 기본적으로 내부
+          // "thinking"(확장 추론)을 거치는데, 이게 60초 타임아웃의 주 원인 중
+          // 하나로 의심된다. 공식 문서(ai.google.dev/api/generate-content)에는
+          // 이 classic generateContent 엔드포인트용 GenerationConfig 필드표가
+          // 없어 thinkingConfig 지원 여부가 문서로는 확인되지 않았지만, 실측으로
+          // gemini-3.8-flash·gemini-3.5-flash 둘 다 이 필드를 줘도 400이 나지
+          // 않는 것은 확인했다.
+          thinkingConfig: { thinkingBudget: 0 },
+        },
+      }),
+    });
+  } catch (e) {
+    if (e instanceof Error && e.name === "AbortError") {
+      return { ok: false, status: 504, message: `AI 모델(${model}) 응답이 시간 안에 오지 않았습니다.` };
+    }
+    return { ok: false, status: 502, message: `AI 분석 서버에 연결하지 못했습니다: ${safeErrorMessage(e, apiKey)}` };
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (!geminiRes.ok) {
+    let detail = "";
+    try {
+      const errJson = (await geminiRes.json()) as { error?: { message?: string } };
+      detail = errJson.error?.message ?? "";
+    } catch {
+      // 응답 본문이 JSON이 아니면 무시하고 상태 코드만 안내.
+    }
+    const cleaned = detail.replaceAll(apiKey, "").trim();
+    return {
+      ok: false,
+      status: geminiRes.status,
+      message:
+        geminiRes.status === 404
+          ? `AI 모델(${model})을 찾을 수 없습니다.`
+          : `AI 분석 요청이 실패했습니다(${model}, ${geminiRes.status})${cleaned ? `: ${cleaned}` : ""}`,
+    };
+  }
+
+  let geminiJson: unknown;
+  try {
+    geminiJson = await geminiRes.json();
+  } catch {
+    return { ok: false, status: 502, message: "AI 응답을 해석하지 못했습니다." };
+  }
+
+  const candidate = (geminiJson as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> }; finishReason?: string }> }).candidates?.[0];
+  if (!candidate) {
+    return { ok: false, status: 502, message: "AI가 응답을 생성하지 못했습니다(안전 필터 등으로 차단됐을 수 있어요)." };
+  }
+  if (candidate.finishReason && candidate.finishReason !== "STOP") {
+    return { ok: false, status: 502, message: `AI 응답이 완전하지 않아요(사유: ${candidate.finishReason}).` };
+  }
+
+  const text = candidate.content?.parts?.[0]?.text;
+  if (!text) {
+    return { ok: false, status: 502, message: "AI 응답에 내용이 없습니다." };
+  }
+
+  let parsed: ParsedAiResponse;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { ok: false, status: 502, message: "AI 응답이 올바른 JSON 형식이 아니었습니다." };
+  }
+
+  if (
+    typeof parsed.summary !== "string" ||
+    typeof parsed.scoreCommentary !== "string" ||
+    !Array.isArray(parsed.supplyTypes) ||
+    !Array.isArray(parsed.caveats)
+  ) {
+    return { ok: false, status: 502, message: "AI 응답 형식이 예상과 달랐습니다." };
+  }
+
+  return { ok: true, parsed };
+}
+
 export async function POST(req: NextRequest) {
   let body: { noticeText?: unknown; profile?: unknown };
   try {
@@ -265,109 +372,48 @@ export async function POST(req: NextRequest) {
   const truncated = noticeTextRaw.length > MAX_NOTICE_TEXT_CHARS;
   const noticeText = truncated ? noticeTextRaw.slice(0, MAX_NOTICE_TEXT_CHARS) : noticeTextRaw;
 
-  // 모델명은 시간이 지나면 바뀐다. 2026-12-17 기준: gemini-3.8-flash(최신 flash
-  // 모델)의 무료 티어는 실제 운영 중 "하루 20회" 한도에 걸리는 게 확인됐다
-  // (generativelanguage.googleapis.com이 돌려준 429 메시지에 한도 숫자가 그대로
-  // 찍혀 나옴 — 공식 문서 페이지들에는 모델별 무료 RPD 표가 더 이상 없어서 사전에
-  // 확인할 방법이 없었다). 이 앱은 개인 공부용으로 자주 호출되는 게 목적이라, 최신
-  // 세대보다 한 단계 이전인 gemini-3.5-flash로 낮춰서 더 넉넉한 무료 할당량을
-  // 받는 쪽을 시도한다 — 이 작업의 분석 품질에 최신 세대의 최첨단 성능까지는
-  // 필요 없다고 판단. 무료 한도는 모델별로 별도 집계되는 것으로 보이므로(위 429
-  // 메시지가 모델명을 명시) 전환 직후 바로 새 할당량을 받는다. 이 모델명이 404를
-  // 내거나 한도가 기대만큼 안 넉넉하면, 코드를 고칠 필요 없이 Vercel 환경변수
-  // GEMINI_MODEL로 다른 모델을 지정하면 된다.
-  const model = process.env.GEMINI_MODEL ?? "gemini-3.5-flash";
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+  // 모델 2개를 순서대로 시도한다. 2026-12-17 실측: gemini-3.8-flash(최신)는
+  // 응답이 빠르지만 무료 티어가 "하루 20회"로 빡빡하고(generativelanguage.
+  // googleapis.com의 429 메시지에 한도 숫자가 그대로 찍혀 나옴), 한 단계 이전
+  // 세대인 gemini-3.5-flash는 할당량이 더 넉넉해 보이지만 응답이 느려서(실측
+  // 44~60초+) 그 자체로 60초 타임아웃 위험이 있다. 그래서 둘 다 쓴다 — 빠른
+  // 모델을 먼저 시도하고, 그게 실패(할당량 초과·혼잡·오류 등)하면 느리지만
+  // 아직 쓸 수 있는 모델로 자동 전환한다. 필요하면 Vercel 환경변수
+  // GEMINI_MODEL(1순위)·GEMINI_MODEL_FALLBACK(2순위)으로 둘 다 바꿀 수 있다.
+  const modelCandidates = [process.env.GEMINI_MODEL ?? "gemini-3.8-flash", process.env.GEMINI_MODEL_FALLBACK ?? "gemini-3.5-flash"];
 
   const prompt = buildPrompt(noticeText, profile, gajeom, truncated);
 
-  let geminiRes: Response;
-  try {
-    geminiRes = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ role: "user", parts: [{ text: prompt }] }],
-        generationConfig: {
-          responseMimeType: "application/json",
-          responseSchema: RESPONSE_SCHEMA,
-          // 실측 기반 타임아웃 완화 시도: gemini-3.8-flash는 기본적으로 내부
-          // "thinking"(확장 추론)을 거치는데, 이게 60초 타임아웃의 주 원인 중
-          // 하나로 의심된다. 공식 문서(ai.google.dev/api/generate-content)에는
-          // 이 classic generateContent 엔드포인트용 GenerationConfig 필드표가
-          // 없어 thinkingConfig 지원 여부가 문서로는 확인되지 않았다 — 그래서
-          // 여기서는 "넣어보고 400이 나오면 바로 되돌린다"는 실측 검증 방식을
-          // 택했다. 이 필드가 무시되거나 거부되면(400) 다음 배포에서 제거할 것.
-          thinkingConfig: { thinkingBudget: 0 },
-        },
-      }),
-    });
-  } catch (e) {
-    return NextResponse.json({ error: `AI 분석 서버에 연결하지 못했습니다: ${safeErrorMessage(e, apiKey)}` }, { status: 502 });
-  }
+  // Vercel 서버리스 60초 상한(maxDuration) 안에서 두 모델을 순서대로 시도해야
+  // 하므로 예산을 나눠 쓴다 — 안전 마진 6초를 남겨두고, 마지막 후보에게는 남은
+  // 예산을 전부 주고 그 전 후보는 최대 30초까지만 기다린 뒤 다음으로 넘어간다.
+  const TOTAL_BUDGET_MS = 54_000;
+  const requestStart = Date.now();
 
-  if (!geminiRes.ok) {
-    let detail = "";
-    try {
-      const errJson = (await geminiRes.json()) as { error?: { message?: string } };
-      detail = errJson.error?.message ?? "";
-    } catch {
-      // 응답 본문이 JSON이 아니면 무시하고 상태 코드만 안내.
+  let success: ParsedAiResponse | null = null;
+  let successModel = modelCandidates[0];
+  let lastFailure: { status: number; message: string } | null = null;
+
+  for (let i = 0; i < modelCandidates.length; i++) {
+    const remaining = TOTAL_BUDGET_MS - (Date.now() - requestStart);
+    if (remaining < 6_000) break; // 더 시도할 시간이 없음
+    const isLast = i === modelCandidates.length - 1;
+    const attemptBudget = isLast ? remaining : Math.min(remaining, 30_000);
+
+    const result = await attemptDiagnosis(modelCandidates[i], apiKey, prompt, attemptBudget);
+    if (result.ok) {
+      success = result.parsed;
+      successModel = modelCandidates[i];
+      break;
     }
-    const cleaned = detail.replaceAll(apiKey, "").trim();
-    return NextResponse.json(
-      {
-        error:
-          geminiRes.status === 404
-            ? `AI 모델(${model})을 찾을 수 없습니다. GEMINI_MODEL 환경변수를 최신 모델명으로 바꿔주세요(예: gemini-3.5-flash).`
-            : `AI 분석 요청이 실패했습니다(${geminiRes.status})${cleaned ? `: ${cleaned}` : ""}`,
-      },
-      { status: 502 },
-    );
+    lastFailure = { status: result.status, message: result.message };
   }
 
-  let geminiJson: unknown;
-  try {
-    geminiJson = await geminiRes.json();
-  } catch {
-    return NextResponse.json({ error: "AI 응답을 해석하지 못했습니다." }, { status: 502 });
+  if (!success) {
+    return NextResponse.json({ error: lastFailure?.message ?? "AI 분석에 실패했습니다." }, { status: lastFailure?.status ?? 502 });
   }
 
-  const candidate = (geminiJson as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> }; finishReason?: string }> }).candidates?.[0];
-  if (!candidate) {
-    return NextResponse.json({ error: "AI가 응답을 생성하지 못했습니다(안전 필터 등으로 차단됐을 수 있어요)." }, { status: 502 });
-  }
-  if (candidate.finishReason && candidate.finishReason !== "STOP") {
-    return NextResponse.json({ error: `AI 응답이 완전하지 않아요(사유: ${candidate.finishReason}). 다시 시도해주세요.` }, { status: 502 });
-  }
-
-  const text = candidate.content?.parts?.[0]?.text;
-  if (!text) {
-    return NextResponse.json({ error: "AI 응답에 내용이 없습니다." }, { status: 502 });
-  }
-
-  let parsed: {
-    summary: string;
-    scoreCommentary: string;
-    supplyTypes: SupplyTypeDiagnosis[];
-    competitionIntensity: CitedNote;
-    eligibleAreaAndSupplyMethod: CitedNote;
-    caveats: string[];
-  };
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    return NextResponse.json({ error: "AI 응답이 올바른 JSON 형식이 아니었습니다." }, { status: 502 });
-  }
-
-  if (
-    typeof parsed.summary !== "string" ||
-    typeof parsed.scoreCommentary !== "string" ||
-    !Array.isArray(parsed.supplyTypes) ||
-    !Array.isArray(parsed.caveats)
-  ) {
-    return NextResponse.json({ error: "AI 응답 형식이 예상과 달랐습니다." }, { status: 502 });
-  }
+  const parsed = success;
 
   // 인용문 검증: sourceQuote가 실제로 원문(잘리기 전 noticeTextRaw 기준)에 존재하지
   // 않으면 해당 항목을 통째로 버린다 — "인용 근거가 실제로는 없는" 항목을 그대로
@@ -389,6 +435,11 @@ export async function POST(req: NextRequest) {
   }
   if (gajeom.hasUnknown) {
     caveats.push("청약가점 계산에 필요한 정보 중 일부가 입력되지 않아, 실제 가점보다 낮게 계산됐을 수 있습니다.");
+  }
+  if (successModel !== modelCandidates[0]) {
+    caveats.push(
+      `1순위 AI 모델(${modelCandidates[0]})이 응답하지 못해 대체 모델(${successModel})로 분석했습니다 — 응답이 평소보다 늦었을 수 있고 분석 품질이 약간 다를 수 있습니다.`,
+    );
   }
   if (caveats.length === 0) {
     caveats.push("이 분석은 AI 추정이며, 최종 자격은 반드시 공고문 원문과 서류심사로 확인해야 합니다.");
