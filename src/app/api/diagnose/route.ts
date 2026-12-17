@@ -69,7 +69,10 @@ export interface DiagnosisReport {
   caveats: string[];
 }
 
-const MAX_NOTICE_TEXT_CHARS = 150_000;
+// 150,000자는 실제 LH 공고문(공급유형이 많고 표가 복잡한 경우) 기준 Gemini 응답
+// 시간이 60초 타임아웃에 걸리는 사례의 주된 원인으로 의심돼 110,000자로 낮췄다.
+// 잘리는 경우는 기존처럼 caveats에 안내된다.
+const MAX_NOTICE_TEXT_CHARS = 110_000;
 
 const SUPPLY_TYPE_SCHEMA = {
   type: "object",
@@ -188,6 +191,10 @@ function buildPrompt(noticeText: string, profile: Partial<ApplicantProfile>, gaj
    페이지 번호를 sourcePage에 정확히 적으세요. 확신할 수 없으면 null을 쓰세요.
 7. supplyTypes는 이 공고문이 실제로 제공하는 공급유형만 담으세요(일반공급, 그리고
    공고문에 실제로 나온 특별공급 유형들). 존재하지 않는 유형을 지어내지 마세요.
+8. 응답은 간결하게 쓰세요(길게 쓴다고 더 정확해지지 않고, 응답 시간만 늘어나
+   타임아웃 위험이 커집니다): reasoning은 2문장 이내, metRequirements와
+   unmetRequirements는 각각 항목 3개 이내로 쓰고 각 항목은 1문장 이내로 쓰세요.
+   단, 이 길이 제한 때문에 중요한 근거(sourceQuote, 숫자 등)를 생략하지는 마세요.
 ${truncated ? "\n주의: 원문이 너무 길어 뒷부분이 잘렸습니다. 이 점을 caveats에 반드시 언급하세요.\n" : ""}
 [신청자 프로필]
 ${profileLines(profile)}
@@ -279,6 +286,14 @@ export async function POST(req: NextRequest) {
         generationConfig: {
           responseMimeType: "application/json",
           responseSchema: RESPONSE_SCHEMA,
+          // 실측 기반 타임아웃 완화 시도: gemini-3.8-flash는 기본적으로 내부
+          // "thinking"(확장 추론)을 거치는데, 이게 60초 타임아웃의 주 원인 중
+          // 하나로 의심된다. 공식 문서(ai.google.dev/api/generate-content)에는
+          // 이 classic generateContent 엔드포인트용 GenerationConfig 필드표가
+          // 없어 thinkingConfig 지원 여부가 문서로는 확인되지 않았다 — 그래서
+          // 여기서는 "넣어보고 400이 나오면 바로 되돌린다"는 실측 검증 방식을
+          // 택했다. 이 필드가 무시되거나 거부되면(400) 다음 배포에서 제거할 것.
+          thinkingConfig: { thinkingBudget: 0 },
         },
       }),
     });
