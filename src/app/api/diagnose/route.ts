@@ -4,11 +4,13 @@ import { computeGajeom } from "../../../engine/gajeom";
 
 export const runtime = "nodejs";
 // Gemini flash 호출 + 공고문 전체(최대 수십 쪽) 프롬프트라 기본 서버리스 타임아웃을
-// 넘길 수 있어 명시적으로 늘려둔다. Gemini가 "high demand"로 느려질 때 30초로는
-// 부족한 사례가 실측됐다(FUNCTION_INVOCATION_TIMEOUT) — Vercel Hobby 플랜 상한인
-// 60초로 올려 여유를 둔다. 그래도 넘기면 클라이언트(Report.tsx)가 비JSON 응답을
+// 넘길 수 있어 명시적으로 늘려둔다. 예전엔 "Vercel Hobby 플랜 상한이 60초"라고 알고
+// 60으로 잡았는데, 2026-12-17 Vercel 공식 문서 재확인 결과 이 전제가 낡은 정보였다 —
+// Fluid compute(새 배포엔 기본 적용) 기준 Hobby 플랜도 기본값·최대치 모두 300초(5분)
+// 까지 허용한다. 다만 아직 넉넉하게 다 쓰지는 않고 일단 120초로 올려둔다(필요하면
+// 300까지 더 올릴 수 있음). 그래도 넘기면 클라이언트(Report.tsx)가 비JSON 응답을
 // 안전하게 처리해 "다시 시도" 안내를 보여준다.
-export const maxDuration = 60;
+export const maxDuration = 120;
 
 /**
  * "청약 진단 리포트" — 직방 '청약진단 리포트' 보도자료(2026.01.16,
@@ -69,10 +71,11 @@ export interface DiagnosisReport {
   caveats: string[];
 }
 
-// 150,000자는 실제 LH 공고문(공급유형이 많고 표가 복잡한 경우) 기준 Gemini 응답
-// 시간이 60초 타임아웃에 걸리는 사례의 주된 원인으로 의심돼 110,000자로 낮췄다.
-// 잘리는 경우는 기존처럼 caveats에 안내된다.
-const MAX_NOTICE_TEXT_CHARS = 110_000;
+// AI가 처리할 분량 자체를 줄여 응답을 더 "라이트"하게 만들기 위해 110,000자에서
+// 70,000자로 한 번 더 낮췄다(maxDuration을 120초로 늘린 것과는 별개로, 입력이
+// 작을수록 어떤 모델을 쓰든 더 빨리 끝난다). 잘리는 경우는 기존처럼 caveats에
+// 안내된다.
+const MAX_NOTICE_TEXT_CHARS = 70_000;
 
 const SUPPLY_TYPE_SCHEMA = {
   type: "object",
@@ -191,9 +194,9 @@ function buildPrompt(noticeText: string, profile: Partial<ApplicantProfile>, gaj
    페이지 번호를 sourcePage에 정확히 적으세요. 확신할 수 없으면 null을 쓰세요.
 7. supplyTypes는 이 공고문이 실제로 제공하는 공급유형만 담으세요(일반공급, 그리고
    공고문에 실제로 나온 특별공급 유형들). 존재하지 않는 유형을 지어내지 마세요.
-8. 응답은 간결하게 쓰세요(길게 쓴다고 더 정확해지지 않고, 응답 시간만 늘어나
-   타임아웃 위험이 커집니다): reasoning은 2문장 이내, metRequirements와
-   unmetRequirements는 각각 항목 3개 이내로 쓰고 각 항목은 1문장 이내로 쓰세요.
+8. 응답은 최대한 간결하게 쓰세요(길게 쓴다고 더 정확해지지 않고, 응답 시간만
+   늘어나 타임아웃 위험이 커집니다): reasoning은 1문장으로, metRequirements와
+   unmetRequirements는 각각 항목 2개 이내로 쓰고 각 항목은 1문장 이내로 쓰세요.
    단, 이 길이 제한 때문에 중요한 근거(sourceQuote, 숫자 등)를 생략하지는 마세요.
 ${truncated ? "\n주의: 원문이 너무 길어 뒷부분이 잘렸습니다. 이 점을 caveats에 반드시 언급하세요.\n" : ""}
 [신청자 프로필]
@@ -384,10 +387,12 @@ export async function POST(req: NextRequest) {
 
   const prompt = buildPrompt(noticeText, profile, gajeom, truncated);
 
-  // Vercel 서버리스 60초 상한(maxDuration) 안에서 두 모델을 순서대로 시도해야
-  // 하므로 예산을 나눠 쓴다 — 안전 마진 6초를 남겨두고, 마지막 후보에게는 남은
-  // 예산을 전부 주고 그 전 후보는 최대 30초까지만 기다린 뒤 다음으로 넘어간다.
-  const TOTAL_BUDGET_MS = 54_000;
+  // Vercel 서버리스 120초 상한(maxDuration) 안에서 두 모델을 순서대로 시도해야
+  // 하므로 예산을 나눠 쓴다 — 안전 마진 8초를 남겨두고, 마지막 후보에게는 남은
+  // 예산을 전부 주고 그 전 후보는 최대 40초까지만 기다린 뒤 다음으로 넘어간다.
+  // (1순위가 빠르게 실패하는 평소 패턴이면 2순위가 100초 가까이 받게 되어,
+  // 실측된 44~60초대 응답 시간에 여유가 많이 생긴다.)
+  const TOTAL_BUDGET_MS = 112_000;
   const requestStart = Date.now();
 
   let success: ParsedAiResponse | null = null;
@@ -396,9 +401,9 @@ export async function POST(req: NextRequest) {
 
   for (let i = 0; i < modelCandidates.length; i++) {
     const remaining = TOTAL_BUDGET_MS - (Date.now() - requestStart);
-    if (remaining < 6_000) break; // 더 시도할 시간이 없음
+    if (remaining < 8_000) break; // 더 시도할 시간이 없음
     const isLast = i === modelCandidates.length - 1;
-    const attemptBudget = isLast ? remaining : Math.min(remaining, 30_000);
+    const attemptBudget = isLast ? remaining : Math.min(remaining, 40_000);
 
     const result = await attemptDiagnosis(modelCandidates[i], apiKey, prompt, attemptBudget);
     if (result.ok) {
